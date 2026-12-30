@@ -1,0 +1,5 @@
+.env
+data
+packs
+.venv
+**/__pycache__

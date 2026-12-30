@@ -1,0 +1,242 @@
+"""Команды, файлы и кнопки Телеграма."""
+from __future__ import annotations
+
+import logging
+import secrets
+from pathlib import Path
+
+from aiogram import F, Router
+from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import JOIN_TRANSITION, ChatMemberUpdatedFilter, Command, CommandObject, CommandStart
+from aiogram.methods import AnswerWidgetQuery
+from aiogram.types import BotCommand, CallbackQuery, ChatMemberUpdated, Message, WidgetQuery
+
+from . import looks
+from .download import Downloader
+from .editor import Editor
+from .game import Alert, Btn, esc, keyboard
+from .hub import Hub
+from .pack import PackError
+
+log = logging.getLogger(__name__)
+router = Router()
+GROUP = F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP})
+PRIVATE = F.chat.type == ChatType.PRIVATE
+SIQ = F.document.file_name.lower().endswith(".siq")
+
+COMMANDS = [BotCommand(command=c, description=d) for c, d in (
+    ("game", "Новая игра"), ("create", "Создать или изменить пак"),
+    ("join", "Войти в игру"), ("leave", "Выйти из игры"), ("score", "Счёт"),
+    ("panel", "Пульт ведущего"), ("pause", "Пауза / продолжить"), ("skip", "Пропустить вопрос"),
+    ("next", "Следующий раунд"), ("nohost", "Доиграть без ведущего"), ("stop", "Закончить игру"), ("help", "Как играть"))]
+
+HELP = """🎲 <b>Своя игра в Телеграме</b>
+
+1. Добавь меня в группу и напиши там /game.
+2. Пришли пак .siq: ответом на моё сообщение в группе или сюда, в личку.
+3. Один жмёт «Стать ведущим», остальные — «Играю».
+4. «Начать игру» — и дальше веду я.
+
+<b>Как проходит вопрос</b>
+Я присылаю текст, картинку, музыку или видео. Пока медиа играет, кнопка закрыта («⏳ Рано»), потом становится 🔴 <b>ОТВЕТИТЬ</b>. Не жми заранее: после раннего нажатия твоя кнопка несколько секунд не сработает. Кто нажал первым, тот и пишет ответ. Ведущий решает у себя в личке, верно или нет, а если нет — кнопка снова открыта для остальных.
+
+<b>Вопросы «найди на картинке»</b>
+Я пришлю картинку с сеткой, ответ — клетка: <code>Д7</code>.
+
+<b>Устная игра</b>
+Созвонитесь и включи её кнопкой в лобби: отвечаете вслух, ведущий жмёт «Верно» или «Неверно», в чат писать ничего не нужно.
+
+<b>Финал и ставки</b>
+Ставки и ответы пишутся мне в личку, поэтому заранее нажми здесь «Старт».
+
+/panel — пульт ведущего: пауза, пропуск, счёт, раунд.
+
+<b>Свой пак</b>
+/create в личке: соберу .siq с нуля или открою готовый."""
+
+
+def thread_of(message: Message) -> int | None:
+    return message.message_thread_id if message.is_topic_message else None
+
+
+# --- команды -----------------------------------------------------------------
+
+@router.message(CommandStart(), PRIVATE)
+async def start(message: Message, command: CommandObject, hub: Hub, editor: Editor) -> None:
+    payload = command.args or ""
+    if payload.startswith("h_"):
+        await hub.tg(message.answer(await hub.become_host(payload[2:], message.from_user)))
+    elif payload == "e":
+        await editor.open(message.from_user)
+    elif payload == "p":
+        if not await hub.open_prompt(message.from_user.id):
+            await hub.tg(message.answer("Готово! Когда понадобится ставка или секретный ответ, я напишу сюда."))
+    else:
+        await hub.tg(message.answer(HELP))
+
+
+@router.message(Command("create", "edit"), PRIVATE)
+async def create(message: Message, editor: Editor) -> None:
+    await editor.open(message.from_user)
+
+
+@router.message(Command("create", "edit"), GROUP)
+async def create_in_group(message: Message, hub: Hub) -> None:
+    await hub.reply(message.answer("🛠 Паки собираем в личке, чтобы никто не увидел ответы.", reply_markup=keyboard(
+        [Btn(text="Открыть редактор", url=hub.link("e"))])))
+
+
+@router.message(Command("help"))
+async def show_help(message: Message, hub: Hub) -> None:
+    await hub.tg(message.answer(HELP))
+
+
+@router.message(Command("game", "start"), GROUP)
+async def new_game(message: Message, hub: Hub) -> None:
+    if error := await hub.open_lobby(message.chat.id, thread_of(message)):
+        await hub.tg(message.answer(error))
+
+
+@router.message(Command("game"), PRIVATE)
+async def game_in_private(message: Message, hub: Hub) -> None:
+    await hub.tg(message.answer("Игра идёт в группе: добавь меня туда и напиши /game."))
+
+
+@router.message(Command("score"), GROUP)
+async def score(message: Message, hub: Hub) -> None:
+    game = hub.games.get(message.chat.id)
+    if game and game.players:
+        await game.send(f"🏆 <b>Счёт</b>\n\n{game.scores()}", rich=looks.scores(game, "🏆 Счёт"),
+                        screen=game.score_screen("🏆 Счёт"))
+    else:
+        await hub.tg(message.answer("Сейчас никто не играет."))
+
+
+@router.message(Command("panel"))
+async def panel(message: Message, hub: Hub) -> None:
+    user = message.from_user.id
+    game = next((g for g in hub.of_user(user) if g.status == "running"), None) \
+        if message.chat.type == ChatType.PRIVATE else hub.games.get(message.chat.id)
+    if not game or game.status != "running" or not await hub.is_boss(game, user):
+        await hub.reply(message.answer("Пульт доступен ведущему или админу, когда игра идёт."))
+        return
+    text, kb = hub.panel(game)
+    if not (await game.open_pult() if game.is_host(user) else await game.dm(user, text, kb)):
+        await hub.reply(message.answer("Пульт приходит в личку: открой меня, нажми «Старт» и повтори /panel.",
+                                       reply_markup=keyboard([Btn(text="Открыть личку", url=hub.link("p"))])))
+
+
+@router.message(Command("join", "leave", "pause", "skip", "next", "stop", "nohost"), GROUP)
+async def control(message: Message, command: CommandObject, hub: Hub) -> None:
+    game = hub.games.get(message.chat.id)
+    if game is None:
+        await hub.tg(message.answer("Сейчас игры нет. Начать: /game"))
+        return
+    action = command.command.lower()
+    if game.status == "lobby" and action not in ("join", "leave"):
+        await hub.reply(message.answer("Игра ещё не началась."))
+        return
+    if text := await hub.control(game, message.from_user, action, "", None):
+        await hub.reply(message.answer(esc(text)))
+
+
+# --- паки ----------------------------------------------------------------------
+
+@router.message(SIQ)
+async def receive_pack(message: Message, hub: Hub, downloader: Downloader, data: Path, editor: Editor) -> None:
+    private = message.chat.type == ChatType.PRIVATE
+    if private and editor.wants_siq(message.from_user.id):
+        await editor.on_message(message)
+        return
+    if private:
+        game = next((g for g in hub.of_user(message.from_user.id) if g.status == "lobby"), None)
+    else:
+        game = hub.games.get(message.chat.id)
+        if game and game.status != "lobby":
+            await hub.reply(message.answer("Игра уже идёт. Этот пак можно прислать мне в личку, он сохранится на потом."))
+            return
+        if game is None:
+            await hub.open_lobby(message.chat.id, thread_of(message))
+            game = hub.games[message.chat.id]
+    if game and game.preparing:
+        await hub.reply(message.answer("Подожди, я ещё готовлю предыдущий пак."))
+        return
+    note = await hub.reply(message.answer("📥 Скачиваю пак…"))
+    target = data / "tmp" / f"{secrets.token_hex(8)}.siq"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        await downloader.fetch(message, target)
+        await hub.tg(note.edit_text("🎞 Готовлю картинки, музыку и видео. Большой пак может занять пару минут…"))
+        if game:
+            error = await hub.use_pack(game, target)
+            if error:
+                raise PackError(error)
+            pack = game.pack
+        else:
+            pack = await hub.library.add(target)
+        bad = f"\n⚠️ Не прочиталось файлов: {len(pack.failed)}" if pack.failed else ""
+        where = "" if game else "\nВ группе он появится по кнопке «📦 Пак»."
+        await hub.tg(note.edit_text(f"✅ Пак «{esc(pack.pack.name)}» готов: вопросов {pack.pack.question_count}.{where}{bad}",
+                                    reply_markup=keyboard([editor.offer(message.from_user.id, pack.id)]) if private else None))
+    except PackError as e:
+        await hub.tg(note.edit_text(f"⚠️ {esc(e)}"))
+    except Exception:
+        log.exception("пак %s", message.document.file_name)
+        await hub.tg(note.edit_text("⚠️ Не получилось загрузить пак. Попробуй ещё раз."))
+    finally:
+        target.unlink(missing_ok=True)
+
+
+# --- игра ------------------------------------------------------------------------
+
+@router.callback_query()
+async def button(query: CallbackQuery, hub: Hub, editor: Editor) -> None:
+    text = None
+    try:
+        text = await (editor if (query.data or "").startswith("e:") else hub).on_callback(query)
+    except (ValueError, IndexError):
+        log.warning("странная кнопка %r", query.data)
+    finally:
+        try:
+            await query.answer(text[:200] if text else None, show_alert=isinstance(text, Alert))
+        except TelegramAPIError:
+            pass  # нажатие устарело
+
+
+@router.widget_query()
+async def widget_button(query: WidgetQuery, hub: Hub) -> None:
+    text = None
+    try:
+        text = await hub.on_stage(query.from_user.id, query.data)
+    except (ValueError, IndexError):
+        log.warning("странный запрос виджета %r", query.data)
+    finally:  # без ответа виджет ждёт 15 секунд и показывает ошибку
+        await hub.tg.soft(AnswerWidgetQuery(widget_query_id=query.id, data=text or None))
+
+
+@router.message(F.text, ~F.text.startswith("/"))
+async def text_message(message: Message, hub: Hub, editor: Editor) -> None:
+    if message.from_user is None:
+        return
+    private = message.chat.type == ChatType.PRIVATE
+    expected, reply = await hub.on_text(message.chat.id, message.from_user.id, message.text, private)
+    if reply:
+        await hub.reply(message.reply(esc(reply)))
+    if private and not expected:  # сначала игра, потом редактор
+        await editor.on_message(message)
+
+
+@router.message(PRIVATE, F.photo | F.audio | F.voice | F.video | F.video_note | F.animation | F.sticker | F.document)
+async def media_message(message: Message, editor: Editor) -> None:
+    await editor.on_message(message)
+
+
+@router.message(F.migrate_to_chat_id)
+async def migrated(message: Message, hub: Hub) -> None:
+    hub.migrate(message.chat.id, message.migrate_to_chat_id)
+
+
+@router.my_chat_member(ChatMemberUpdatedFilter(JOIN_TRANSITION), GROUP)
+async def added(event: ChatMemberUpdated) -> None:
+    await event.answer("Привет! Я проведу «Свою игру» по любому паку .siq.\nНачать: /game, правила: /help")

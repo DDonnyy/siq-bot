@@ -1,0 +1,56 @@
+<style>
+body{margin:0;font-family:system-ui,sans-serif;color:#fff}
+#w{background:linear-gradient(#182cb2,#060a4a);padding:14px;border-radius:12px}
+.r{display:flex;gap:8px;align-items:center}
+#th{flex:1;color:#ffcc40;font-weight:700;font-size:15px}
+#pr{color:#ffcc40;font-weight:800;font-size:22px}
+#q{font-size:13px;color:#c6d0ff;margin:6px 0}
+.c{background:#1c38c4;border-radius:10px;padding:10px 12px;margin:8px 0}
+.c small{display:block;color:#aebcff;font-size:11px;letter-spacing:1px}
+#a{font-size:20px;font-weight:700;overflow-wrap:anywhere}
+#st{flex:1;font-size:15px;min-height:20px;overflow-wrap:anywhere}
+#t{font-size:26px;font-weight:800;color:#ffcc40}
+#bar{height:5px;border-radius:3px;background:#0a1260;margin:8px 0}
+#in{height:5px;border-radius:3px;background:#ffcc40;width:0}
+button{flex:1;border:0;border-radius:10px;padding:12px 4px;font:700 15px system-ui,sans-serif;color:#fff;background:#2f4fe0;margin-top:8px}
+.g{background:#1f9d55}.d{background:#d33a4a}
+button:active{background:#ffcc40;color:#060a4a}
+#j .r{align-items:stretch}
+.h{display:none}
+#e{font-size:12px;color:#ffb3a8;min-height:15px;margin-top:4px}
+</style>
+<div id="w">
+<div class="r"><div id="th"></div><div id="pr"></div></div>
+<div id="q"></div>
+<div class="c" id="ab"><small>ОТВЕТ</small><div id="a"></div></div>
+<div class="r"><div id="st"></div><div id="t"></div></div>
+<div id="bar"><div id="in"></div></div>
+<div id="j" class="h">
+<div class="r"><button class="g" data-v="j:1">✅ Верно</button><button class="d" data-v="j:-1">❌ Неверно</button></div>
+<div class="r"><button data-v="j:0.5">½ цены</button><button data-v="j:2">×2</button><button data-v="j:0">🤷 Без штрафа</button></div>
+</div>
+<div id="go" class="r h"><button class="g" data-v="go:">▶️ Дальше</button></div>
+<div id="f" class="r h"><button data-v="f:">⏩ Больше не ждать</button></div>
+<div id="e"></div>
+</div>
+<script>
+var W=window.TelegramWidget,D={},sent='';
+function $(i){return document.getElementById(i)}
+function show(i,on,c){$(i).className=(c||'')+(on?'':' h')}
+function draw(){
+try{D=JSON.parse(W&&W.chatData||'{}')}catch(e){D={}}
+$('th').textContent=D.th||'Пульт ведущего';$('pr').textContent=D.pr||'';$('q').textContent=D.q||'';
+$('a').textContent=D.a||'';show('ab',!!D.a,'c');$('st').textContent=D.st||'';
+var k=D.s&&D.s!==sent?D.k:'';
+show('j',k==='j');show('go',k==='go','r');show('f',k==='f','r');tick()}
+function tick(){
+var l=D.t?Math.max(0,Math.min(D.d,D.t-Date.now()/1000)):0;
+$('t').textContent=l>0?Math.ceil(l):'';$('in').style.width=(l>0?100*l/D.d:0)+'%'}
+document.addEventListener('click',function(ev){
+var v=ev.target.getAttribute&&ev.target.getAttribute('data-v');
+if(!v||!W||!D.s)return;
+var s=D.s;$('e').textContent='';
+W.request('s:'+s+':'+v).then(function(){sent=s;draw()},function(x){$('e').textContent='Не отправилось, нажми ещё раз ('+(x.code||'')+')'})});
+if(W){W.onEvent('chatDataChanged',draw);W.ready&&W.ready()}
+draw();setInterval(tick,250);
+</script>
