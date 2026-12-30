@@ -126,30 +126,36 @@ async def update(message: Message, hub: Hub) -> None:
         await hub.tg(message.answer("Обновлять бота могут только владелец и админы."))
         return
     note = await hub.tg(message.answer("🔄 Проверяю обновления…"))
-    text, kb = await news_view(hub)
+    text, kb = await news_view(hub, message.from_user.id)
     await hub.tg.soft(note.edit_text(text, reply_markup=kb))
 
 
-async def news_view(hub: Hub):
+def to_admin(hub: Hub, user: int) -> list[Btn]:
+    """Меню /admin есть только у владельца."""
+    return [Btn(text="← Назад", callback_data="a:admin::")] if hub.access.is_owner(user) else []
+
+
+async def news_view(hub: Hub, user: int):
+    back = to_admin(hub, user)
     again = [Btn(text="🔄 Проверить ещё раз", callback_data="a:upd::")]
     try:
         news = await hub.updater.check()
     except UpdateError as e:
-        return f"⚠️ Не получилось проверить: {esc(str(e))}", keyboard(again)
+        return f"⚠️ Не получилось проверить: {esc(str(e))}", keyboard(again, back)
     if not news.log:
-        return f"✅ Стоит последняя версия, <code>{news.current[:7]}</code>.", keyboard(again)
+        return f"✅ Стоит последняя версия, <code>{news.current[:7]}</code>.", keyboard(again, back)
     changes = "\n".join(f"• {esc(cut(line, 150))}" for line in news.log)
     return f"🆕 <b>Есть обновление</b>\n\n{changes}\n\nБот перезапустится, это займёт до минуты.", keyboard(
-        [Btn(text="⬇️ Обновить и перезапустить", callback_data=f"a:upd!:{news.target}:", style="success")])
+        [Btn(text="⬇️ Обновить и перезапустить", callback_data=f"a:upd!:{news.target}:", style="success")], back)
 
 
-async def staff_button(hub: Hub, message: Message, action: str, arg: str) -> str | None:
+async def staff_button(hub: Hub, message: Message, user: int, action: str, arg: str) -> str | None:
     """Обновление и перезапуск. Права уже проверены."""
     async def show(text: str, kb=None) -> None:
         await hub.tg.soft(message.edit_text(text, reply_markup=kb))
     if action == "upd":
         await show("🔄 Проверяю обновления…")
-        await show(*await news_view(hub))
+        await show(*await news_view(hub, user))
         return None
     if hub.updater.lock.locked():
         return "Уже обновляюсь"
@@ -163,11 +169,12 @@ async def staff_button(hub: Hub, message: Message, action: str, arg: str) -> str
             try:
                 await hub.updater.install(arg)
             except UpdateError as e:
-                await show(f"⚠️ {esc(str(e))}", keyboard([Btn(text="🔄 Проверить ещё раз", callback_data="a:upd::")]))
+                await show(f"⚠️ {esc(str(e))}", keyboard([Btn(text="🔄 Проверить ещё раз", callback_data="a:upd::")],
+                                                         to_admin(hub, user)))
                 return None
             if any(g.status == "running" for g in hub.games.values()):  # начали, пока качали
                 await show("✅ Новая версия скачана. Включится после перезапуска: идёт игра.",
-                           keyboard([Btn(text="♻️ Перезапустить", callback_data="a:restart::")]))
+                           keyboard([Btn(text="♻️ Перезапустить", callback_data="a:restart::")], to_admin(hub, user)))
                 return None
         await show("♻️ Перезапускаюсь…")
         hub.restart(message.chat.id, "✅ Обновился и снова работаю." if action == "upd!" else "✅ Перезапустился и снова работаю.")
@@ -184,7 +191,11 @@ async def access_button(query: CallbackQuery, hub: Hub, editor: Editor) -> str |
     async def show(view) -> None:
         await hub.tg.soft(message.edit_text(view[0], reply_markup=view[1]))
     if action in ("upd", "upd!", "restart"):
-        return await staff_button(hub, message, action, arg) if access.staff(user) else None
+        return await staff_button(hub, message, user, action, arg) if access.staff(user) else None
+    if action == "admin":
+        if access.is_owner(user):
+            await show(access.admins_view())
+        return None
     if action in ("yes", "no"):
         if not access.is_owner(user):
             return None

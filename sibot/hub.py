@@ -330,7 +330,9 @@ class Hub:
                 return None if message and message.chat.id == uid else "Подтверди в личке со мной"
             await game.send(text, kb)
             return None
-        if action == "nostop":
+        if action in ("nostop", "noscore"):
+            if action == "noscore" and game.editing == (uid, int(arg)):
+                game.editing = None
             await game.delete(message)
             return None
         if action == "stop!":
@@ -375,7 +377,7 @@ class Hub:
             return None
         if action in ("score", "turn", "kick"):
             title = {"score": "✏️ Чей счёт поправить?", "turn": "👉 Кому отдать ход?", "kick": "👢 Кого удалить?"}[action]
-            rows = [[b(f"{p.name}: {num(p.score)}", f"{action}!", p.id)] for p in game.ranking()]
+            rows = [[b(f"{p.name}: {num(p.score)}", f"{action}!", p.id)] for p in game.ranking()] + [[b("← Назад", "nostop")]]
             if not await game.dm(uid, title, keyboard(*rows)):
                 await game.send(title, keyboard(*rows))
             return None
@@ -384,7 +386,7 @@ class Hub:
         if action == "score!":
             game.editing = (uid, target.id)
             text = f"Счёт {esc(target.name)}: {num(target.score)}.\nНапиши <code>+300</code>, <code>-300</code> или новое число."
-            if not await game.dm(uid, text):
+            if not await game.dm(uid, text, keyboard([b("← Назад", "noscore", target.id)])):
                 return Alert("Открой личку с ботом и нажми «Старт» — число пишется там.")
         elif action == "turn!":
             game.chooser = target.id

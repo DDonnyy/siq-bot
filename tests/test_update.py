@@ -121,3 +121,33 @@ def test_supervisor_restarts_only_when_asked(tmp_path):
     done = subprocess.run([sys.executable, "-c", code, update.__file__], cwd=tmp_path, timeout=30,
                           env={k: v for k, v in os.environ.items() if k != update.CHILD})
     assert done.returncode == 3 and (tmp_path / "n").read_text() == "3"
+
+
+async def test_back_to_admin_menu(repo, tmp_path):
+    """«← Назад» с экранов обновления есть только у владельца: меню /admin — его."""
+    bot, author = repo
+    world, hub, _ = owned(tmp_path)
+    await accept(world)
+    hub.updater = Updater(bot)
+    for prepare in (lambda: None, lambda: push(author, "x = 2\n", "Вторая"), lambda: setattr(hub, "updater", Updater(tmp_path))):
+        prepare()  # последняя версия, есть обновление, ошибка
+        await world.write(OWNER, "/update")
+        assert "Ты владелец" in await world.press(OWNER, "← Назад")
+        await world.press(OWNER, "Проверить обновления")
+        assert "Ты владелец" in await world.press(OWNER, "← Назад")
+        await world.write(ADMIN, "/update")
+        assert not any("Назад" in b.text for b in buttons(world.screen(ADMIN)))
+    before = world.screen(ADMIN).text
+    await world.click(ADMIN, world.screen(ADMIN), "a:admin::")
+    assert world.screen(ADMIN).text == before
+
+
+async def test_back_after_failed_install(repo, tmp_path):
+    bot, author = repo
+    world, hub, _ = owned(tmp_path)
+    hub.updater, hub.restart = Updater(bot), lambda chat, text: None
+    push(author, "x = 2\n", "Вторая")
+    (bot / "sibot" / "__main__.py").write_text("моё = 1\n", "utf-8")
+    await world.write(OWNER, "/update")
+    assert "свои правки" in await world.press(OWNER, "Обновить")
+    assert "Ты владелец" in await world.press(OWNER, "← Назад")

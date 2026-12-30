@@ -517,6 +517,36 @@ async def test_pause_skip_score_and_rights(tmp_path):
     await until(lambda: game.status == "over")
 
 
+async def test_back_from_host_menus(tmp_path):
+    """«← Назад» убирает списки игроков и отменяет правку счёта, пульт остаётся. На паузе тоже."""
+    world, hub, game = await table(tmp_path, question(100, text("В"), "О"))
+    await world.write(HOST, "/pause", GROUP)
+    await world.write(HOST, "/panel")
+    panel = last(world, "score", HOST.id)
+    for action in ("score", "turn", "kick"):
+        await world.click(HOST, panel, find(panel, action)[0])
+        menu = last(world, f"{action}!", HOST.id)
+        assert buttons(menu)[-1].text == "← Назад"
+        await world.click(HOST, menu, buttons(menu)[-1].callback_data)
+        assert last(world, f"{action}!", HOST.id) is None and last(world, "score", HOST.id) is panel
+
+    async def pick(player):
+        await world.click(HOST, panel, find(panel, "score")[0])
+        menu = last(world, "score!", HOST.id)
+        await world.click(HOST, menu, next(d for d in find(menu, "score!") if d.endswith(str(player.id))))
+        return last(world, "noscore", HOST.id)
+    old, ask = await pick(A), await pick(B)
+    await world.click(HOST, old, find(old, "noscore")[0])  # старая кнопка новую правку не отменяет
+    assert game.editing == (HOST.id, B.id)
+    await world.click(HOST, ask, find(ask, "noscore")[0])
+    await world.write(HOST, "+300")
+    assert game.editing is None and {p.score for p in game.players.values()} == {0} and len(game.players) == 2
+    await world.write(HOST, "/stop", GROUP)
+    m = last(world, "stop!", HOST.id)
+    await world.click(HOST, m, find(m, "stop!")[0])
+    await until(lambda: game.status == "over")
+
+
 async def test_everybody_passes(tmp_path):
     world, hub, game = await table(tmp_path, question(100, text("В"), "О"))
     m = await until(lambda: last(world, "a"))
