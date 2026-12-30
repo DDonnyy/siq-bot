@@ -43,6 +43,10 @@ class Hub:
     def link(self, payload: str) -> str:
         return f"https://t.me/{self.username}?start={payload}"
 
+    def chat_buttons(self, game: Game) -> list[list[Btn]]:
+        """Кнопки группы на время игры: вместо /join, /score и /panel."""
+        return [[self.ctl(game, "🙋 Войти", "join"), self.ctl(game, "🏆 Счёт", "points"), self.ctl(game, "🎛 Пульт", "panel")]]
+
     # --- хранение ----------------------------------------------------------------
 
     def save(self, game: Game) -> None:
@@ -255,6 +259,8 @@ class Hub:
                 if not game.players:
                     game.stop_with(StopGame())
             return "Ты вышел из игры"
+        if action == "points":
+            return Alert(cut("\n".join(f"{p.name}: {num(p.score)}" for p in game.ranking()) or "Никто не играет.", 190))
         if game.status == "lobby":
             return await self.lobby_control(game, uid, action, arg)
         if not await self.is_boss(game, uid):
@@ -302,7 +308,8 @@ class Hub:
             text, _ = self.lobby_view(game)
             game.start()
             self.save(game)
-            await game.edit(game.lobby_message, text, rich=looks.card(text))
+            await game.edit(game.lobby_message, text, keyboard(
+                *self.chat_buttons(game), [self.ctl(game, "🚪 Выйти из игры", "leave")]), rich=looks.card(text))
             if game.host:
                 await game.open_pult()
             return "Поехали!"
@@ -325,7 +332,8 @@ class Hub:
             return "Продолжаем"
         if action == "stop":
             text, kb = "Точно закончить игру?", keyboard(
-                [b("🛑 Да, закончить", "stop!", style="danger"), b("Играем дальше", "nostop")])
+                [b("🛑 Да, закончить", "stop!", style="danger"), b("Играем дальше", "nostop")],
+                [b("🤖 Доиграть без ведущего", "nohost")] if game.host and game.status == "running" else [])
             if await game.dm(uid, text, kb):
                 return None if message and message.chat.id == uid else "Подтверди в личке со мной"
             await game.send(text, kb)
@@ -344,6 +352,10 @@ class Hub:
             return "Заканчиваем"
         if game.status != "running":
             return "Игра сейчас не идёт"
+        if action == "panel":
+            text, kb = self.panel(game)
+            return "Пульт в личке со мной" if await (game.open_pult() if game.is_host(uid) else game.dm(uid, text, kb)) else \
+                Alert("Пульт приходит в личку: открой меня, нажми «Старт» и попробуй снова.")
         if action == "pause":
             game.set_pause(not game.paused)
             game.spawn(game.send("⏸ Пауза" if game.paused else "▶️ Продолжаем!"))
@@ -367,6 +379,7 @@ class Hub:
             game.stop_with(NextRound())
             return "Следующий раунд"
         if action == "nohost":
+            await game.delete(message)
             if game.host:
                 await game.close_pult()
                 game.host, game.auto = None, True

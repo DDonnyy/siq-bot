@@ -13,10 +13,10 @@ from aiogram.methods import AnswerWidgetQuery, SendMessage
 from aiogram.types import BotCommand, CallbackQuery, ChatMemberUpdated, Message, WidgetQuery
 
 from . import looks
-from .access import DENIED
+from .access import ADMIN, ASK, DENIED, EDITOR, PACKS, PANEL, PLAY, RULES, UPDATE
 from .download import Downloader
 from .editor import Editor
-from .game import Alert, Btn, cut, esc, keyboard
+from .game import NEW_GAME, Alert, Btn, cut, esc, keyboard
 from .hub import Hub
 from .pack import PackError
 from .update import UpdateError
@@ -36,7 +36,7 @@ COMMANDS = [BotCommand(command=c, description=d) for c, d in (
 
 HELP = """🎲 <b>Своя игра в Телеграме</b>
 
-1. Добавь меня в группу и напиши там /game.
+1. Нажми здесь «🎲 Играть» и выбери группу. Если я уже в ней, можно написать там /game.
 2. Пришли пак .siq: ответом на моё сообщение в группе или сюда, в личку.
 3. Один жмёт «Стать ведущим», остальные — «Играю».
 4. «Начать игру» — и дальше веду я.
@@ -53,10 +53,10 @@ HELP = """🎲 <b>Своя игра в Телеграме</b>
 <b>Финал и ставки</b>
 Ставки и ответы пишутся мне в личку, поэтому заранее нажми здесь «Старт».
 
-/panel — пульт ведущего: пауза, пропуск, счёт, раунд.
+«🎛 Пульт» — пауза, пропуск, счёт, раунд.
 
 <b>Свой пак</b>
-/create в личке: соберу .siq с нуля или открою готовый."""
+«🛠 Редактор» в личке: соберу .siq с нуля или открою готовый."""
 
 
 def thread_of(message: Message) -> int | None:
@@ -67,19 +67,20 @@ def thread_of(message: Message) -> int | None:
 
 @router.message(CommandStart(), PRIVATE)
 async def start(message: Message, command: CommandObject, hub: Hub, editor: Editor) -> None:
-    payload = command.args or ""
+    payload, menu = command.args or "", hub.access.menu(message.from_user.id)
     if payload.startswith("h_"):
-        await hub.tg(message.answer(await hub.become_host(payload[2:], message.from_user)))
+        await hub.tg(message.answer(await hub.become_host(payload[2:], message.from_user), reply_markup=menu))
     elif payload == "e":
         await create(message, hub, editor)
     elif payload == "p":
         if not await hub.open_prompt(message.from_user.id):
-            await hub.tg(message.answer("Готово! Когда понадобится ставка или секретный ответ, я напишу сюда."))
+            await hub.tg(message.answer("Готово! Когда понадобится ставка или секретный ответ, я напишу сюда.", reply_markup=menu))
     else:
-        await hub.tg(message.answer(HELP))
+        await hub.tg(message.answer(HELP, reply_markup=menu))
 
 
 @router.message(Command("create", "edit"), PRIVATE)
+@router.message(PRIVATE, F.text == EDITOR)
 async def create(message: Message, hub: Hub, editor: Editor) -> None:
     if not hub.access.packs(message.from_user.id):
         await hub.tg(message.answer(DENIED))
@@ -94,6 +95,7 @@ async def create_in_group(message: Message, hub: Hub) -> None:
 
 
 @router.message(Command("packs"), PRIVATE)
+@router.message(PRIVATE, F.text == PACKS)
 async def packs(message: Message, hub: Hub) -> None:
     if not hub.access.packs(message.from_user.id):
         await hub.tg(message.answer(DENIED))
@@ -103,6 +105,7 @@ async def packs(message: Message, hub: Hub) -> None:
 
 
 @router.message(Command("admin"), PRIVATE)
+@router.message(PRIVATE, F.text.in_({ADMIN, ASK}))
 async def admin(message: Message, hub: Hub) -> None:
     access, user = hub.access, message.from_user
     if not access.owner:
@@ -121,6 +124,7 @@ async def admin(message: Message, hub: Hub) -> None:
 
 
 @router.message(Command("update"), PRIVATE)
+@router.message(PRIVATE, F.text == UPDATE)
 async def update(message: Message, hub: Hub) -> None:
     if not hub.access.staff(message.from_user.id):
         await hub.tg(message.answer("Обновлять бота могут только владелец и админы."))
@@ -203,7 +207,7 @@ async def access_button(query: CallbackQuery, hub: Hub, editor: Editor) -> str |
         if not access.decide(int(arg), action == "yes"):
             return "Такой заявки нет"
         if access.state(int(arg)) != before:
-            await hub.tg.soft(SendMessage(chat_id=int(arg), text="✅ Владелец принял тебя в админы. Паки: /packs, редактор: /create, обновление бота: /update."
+            await hub.tg.soft(SendMessage(chat_id=int(arg), reply_markup=access.menu(int(arg)), text="✅ Владелец принял тебя в админы. Паки: /packs, редактор: /create, обновление бота: /update."
                                           if action == "yes" else "🚫 Доступа к пакам нет: так решил владелец."))
         await show(access.admins_view())
         return "Принят" if action == "yes" else "Доступа нет"
@@ -233,8 +237,10 @@ async def access_button(query: CallbackQuery, hub: Hub, editor: Editor) -> str |
 
 
 @router.message(Command("help"))
+@router.message(PRIVATE, F.text == RULES)
 async def show_help(message: Message, hub: Hub) -> None:
-    await hub.tg(message.answer(HELP))
+    private = message.chat.type == ChatType.PRIVATE
+    await hub.tg(message.answer(HELP, reply_markup=hub.access.menu(message.from_user.id) if private else None))
 
 
 @router.message(Command("game", "start"), GROUP)
@@ -244,8 +250,10 @@ async def new_game(message: Message, hub: Hub) -> None:
 
 
 @router.message(Command("game"), PRIVATE)
+@router.message(PRIVATE, F.text == PLAY)
 async def game_in_private(message: Message, hub: Hub) -> None:
-    await hub.tg(message.answer("Игра идёт в группе: добавь меня туда и напиши /game."))
+    await hub.tg(message.answer("Играем в группе. Выбери её, и я сразу открою там новую игру.", reply_markup=keyboard(
+        [Btn(text="👥 Выбрать группу", url=f"https://t.me/{hub.username}?startgroup=game")])))
 
 
 @router.message(Command("score"), GROUP)
@@ -259,6 +267,7 @@ async def score(message: Message, hub: Hub) -> None:
 
 
 @router.message(Command("panel"))
+@router.message(PRIVATE, F.text == PANEL)
 async def panel(message: Message, hub: Hub) -> None:
     user = message.from_user.id
     game = next((g for g in hub.of_user(user) if g.status == "running"), None) \
@@ -276,7 +285,7 @@ async def panel(message: Message, hub: Hub) -> None:
 async def control(message: Message, command: CommandObject, hub: Hub) -> None:
     game = hub.games.get(message.chat.id)
     if game is None:
-        await hub.tg(message.answer("Сейчас игры нет. Начать: /game"))
+        await hub.tg(message.answer("Сейчас игры нет.", reply_markup=keyboard([NEW_GAME])))
         return
     action = command.command.lower()
     if game.status == "lobby" and action not in ("join", "leave"):
@@ -345,6 +354,9 @@ async def button(query: CallbackQuery, hub: Hub, editor: Editor) -> None:
         data = query.data or ""
         if data.startswith("a:"):
             text = await access_button(query, hub, editor)
+        elif data == NEW_GAME.callback_data:
+            if isinstance(query.message, Message) and query.message.chat.type != ChatType.PRIVATE:
+                text = await hub.open_lobby(query.message.chat.id, thread_of(query.message))
         elif data.startswith("e:"):
             text = await editor.on_callback(query) if hub.access.packs(query.from_user.id) else Alert(DENIED)
         else:
@@ -394,4 +406,4 @@ async def migrated(message: Message, hub: Hub) -> None:
 
 @router.my_chat_member(ChatMemberUpdatedFilter(JOIN_TRANSITION), GROUP)
 async def added(event: ChatMemberUpdated) -> None:
-    await event.answer("Привет! Я проведу «Свою игру» по любому паку .siq.\nНачать: /game, правила: /help")
+    await event.answer("Привет! Я проведу «Свою игру» по любому паку .siq.", reply_markup=keyboard([NEW_GAME]))

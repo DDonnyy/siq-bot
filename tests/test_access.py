@@ -1,7 +1,8 @@
 """Владелец, админы и остальные: кто достаёт до паков и кто их удаляет."""
 from aiogram.types import User
 
-from sibot.access import Access
+from sibot.__main__ import greet
+from sibot.access import ADMIN as ADMIN_MENU, ASK, EDITOR, PACKS, PANEL, PLAY, RULES, UPDATE, Access
 
 from . import packs
 from .crowd import HOST, lobby, people, setup
@@ -115,3 +116,35 @@ async def test_no_owner_keeps_everything_open(tmp_path):
     assert hub.access.packs(HOST.id) and hub.access.delete_drafts(HOST.id) and not hub.access.is_owner(0)
     await world.write(HOST, "/admin")
     assert "OWNER_ID" in heard(world, HOST)
+
+
+async def test_permanent_menu(tmp_path):
+    """Кнопки под полем ввода заменяют команды и меняются вместе с правами."""
+    world, hub, _ = owned(tmp_path)
+    for user in (OWNER, ADMIN, GUEST):
+        await world.write(user, "/start")
+    assert world.menus == {OWNER.id: [PLAY, EDITOR, PACKS, ADMIN_MENU, PANEL, RULES],
+                           ADMIN.id: [PLAY, ASK, PANEL, RULES], GUEST.id: [PLAY, ASK, PANEL, RULES]}
+    await world.write(ADMIN, ASK)
+    await world.press(OWNER, "Принять")
+    assert world.menus[ADMIN.id] == [PLAY, EDITOR, PACKS, UPDATE, PANEL, RULES]
+    for name, piece in ((ADMIN_MENU, "Ты владелец"), (PACKS, "Паки в боте"), (PANEL, "Пульт доступен"), (RULES, "Как проходит")):
+        await world.write(OWNER, name)
+        assert piece in heard(world, OWNER)
+    await world.write(GUEST, PLAY)
+    assert buttons(world.screen(GUEST))[0].url.endswith("?startgroup=game")
+    await world.write(GUEST, EDITOR)  # набрал название кнопки руками
+    assert "только админам" in heard(world, GUEST)
+    await world.write(OWNER, EDITOR)
+    await world.press(OWNER, "Новый пак")
+    await world.press(OWNER, "Мини")
+    await world.write(OWNER, PACKS)  # редактор ждёт название, но кнопка меню — не название
+    assert not world.dispatcher["editor"].drafts.of(OWNER.id)
+    await world.write(OWNER, "/admin")
+    await world.press(OWNER, "❌ Аня")
+    assert world.menus[ADMIN.id] == [PLAY, PANEL, RULES]
+    world.menus.clear()
+    note = tmp_path / "restart.json"
+    note.write_text(f'[{OWNER.id}, "✅ Обновился"]', "utf-8")
+    await greet(hub, note)
+    assert ADMIN_MENU in world.menus[OWNER.id] and not note.exists()

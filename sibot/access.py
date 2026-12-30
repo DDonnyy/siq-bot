@@ -7,12 +7,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from aiogram.types import InlineKeyboardButton as Btn, User
+from aiogram.types import InlineKeyboardButton as Btn, KeyboardButton, ReplyKeyboardMarkup, User
 
 from .game import cut, esc, keyboard
 
 DENIED = "🔒 Паки доступны только админам бота. Подать заявку: /admin мне в личку."
 PAGE = 8
+PLAY, EDITOR, PACKS, ADMIN, UPDATE, ASK, PANEL, RULES = (
+    "🎲 Играть", "🛠 Редактор", "📦 Паки", "👑 Админка", "🔄 Обновления", "🙋 Стать админом", "🎛 Пульт ведущего", "❓ Как играть")
 
 
 class Access:
@@ -63,6 +65,18 @@ class Access:
         return True
 
     # --- экраны -----------------------------------------------------------------
+
+    def menu(self, user: int) -> ReplyKeyboardMarkup:
+        """Постоянные кнопки под полем ввода в личке: у каждого по его правам."""
+        rows = [[PLAY]] + ([[EDITOR, PACKS]] if self.packs(user) else [])
+        if self.is_owner(user):
+            rows.append([ADMIN])
+        elif self.staff(user):
+            rows.append([UPDATE])
+        elif self.owner and self.state(user) != "no":
+            rows.append([ASK])
+        return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=t) for t in row] for row in (*rows, [PANEL, RULES])],
+                                   resize_keyboard=True, is_persistent=True)
 
     def ask_view(self, user: int):
         return (f"🙋 <b>{esc(self.people[user]['name'])}</b> (id <code>{user}</code>) просится в админы.\n\n"

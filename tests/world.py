@@ -16,7 +16,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import (Animation, Audio, CallbackQuery, Chat, Document, ForceReply, FSInputFile, InlineKeyboardMarkup, InputFile,
-                           Message, PhotoSize, Update, User, Video, Voice, ChatMemberMember, ChatMemberOwner,
+                           Message, PhotoSize, ReplyKeyboardMarkup, Update, User, Video, Voice, ChatMemberMember, ChatMemberOwner,
                            Widget, WidgetQuery, WidgetQueryTypeData)
 
 from sibot.download import attachment
@@ -91,6 +91,7 @@ def plain(text: str) -> str:
 
 class World(BaseSession):
     def __init__(self, flaky: float = 0.0):
+        self.menus: dict[int, list[str]] = {}  # постоянные кнопки в личке
         super().__init__()
         self.ids = itertools.count(1)
         self.messages: dict[tuple[int, int], Message] = {}
@@ -193,6 +194,9 @@ class World(BaseSession):
                     "voice": lambda: Voice(duration=1, **common),
                     "document": lambda: Document(**common)}[kind]()
             message = self._message(chat, BOT, markup if isinstance(markup, InlineKeyboardMarkup) else None, **extra)
+            if isinstance(markup, ReplyKeyboardMarkup):
+                assert chat > 0 and markup.is_persistent
+                self.menus[chat] = [b.text for row in markup.keyboard for b in row]
             if isinstance(markup, ForceReply):
                 self.forced.add((chat, message.message_id))
             self._show(message, raw, isinstance(markup, ForceReply))

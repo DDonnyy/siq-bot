@@ -50,7 +50,7 @@ async def greet(hub: Hub, note: Path) -> None:
     if note.exists():
         chat, text = json.loads(note.read_text("utf-8"))
         note.unlink()
-        await hub.tg.soft(SendMessage(chat_id=chat, text=text))
+        await hub.tg.soft(SendMessage(chat_id=chat, text=text, reply_markup=hub.access.menu(chat)))
 
 
 async def main() -> int:

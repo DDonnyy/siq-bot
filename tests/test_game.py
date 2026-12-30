@@ -547,6 +547,37 @@ async def test_back_from_host_menus(tmp_path):
     await until(lambda: game.status == "over")
 
 
+async def test_group_without_commands(tmp_path):
+    """Игру начинают, входят в неё, смотрят счёт и заканчивают кнопками."""
+    world, hub, game = await table(tmp_path, question(100, text("В"), "О"), question(200, text("Ещё"), "О"), players=(A,))
+    intro = await until(lambda: next((m for (c, _), m in world.messages.items() if c == GROUP and "Раунд 1" in (m.text or "")), None))
+    data = {b.text: b.callback_data for b in buttons(intro)}
+    await world.click(B, intro, data["🙋 Войти"])
+    assert set(game.players) == {A.id, B.id}
+    await world.click(B, intro, data["🏆 Счёт"])
+    assert B.first_name in world.popups[-1][1]
+    await world.click(HOST, intro, data["🎛 Пульт"])
+    assert "в личке" in world.popups[-1][1]
+    started = world.messages[GROUP, game.lobby_message]
+    await world.click(B, started, find(started, "leave")[0])
+    assert set(game.players) == {A.id}
+    await world.write(HOST, "/panel")
+    await world.write(HOST, "/stop", GROUP)
+    m = last(world, "nohost", HOST.id)
+    await world.click(A, m, find(m, "nohost")[0])
+    assert game.host
+    await world.click(HOST, m, find(m, "nohost")[0])
+    assert game.auto and game.host is None and last(world, "nohost", HOST.id) is None
+    game.stop_with(StopGame())
+    await until(lambda: game.status == "over")
+    over = await until(lambda: last(world, "new"))
+    await world.click(B, over, find(over, "new")[0])
+    assert hub.games[GROUP] is not game and hub.games[GROUP].status == "lobby"
+    del hub.games[GROUP]
+    await world.write(B, "/start game", GROUP)  # так Телеграм открывает группу, выбранную по «🎲 Играть»
+    assert hub.games[GROUP].status == "lobby"
+
+
 async def test_everybody_passes(tmp_path):
     world, hub, game = await table(tmp_path, question(100, text("В"), "О"))
     m = await until(lambda: last(world, "a"))

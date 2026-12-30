@@ -109,6 +109,9 @@ def keyboard(*rows: list[Btn]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[r for r in rows if r])
 
 
+NEW_GAME = Btn(text="🎲 Новая игра", callback_data="g::new:")
+
+
 class Game:
     TIME_SCALE = 1.0  # тесты ускоряют время
 
@@ -515,7 +518,7 @@ class Game:
         if self.is_host(user) or user in self.hinted:
             return None
         self.hinted.add(user)
-        return Alert("Ты не в игре. Напиши /join, чтобы войти.")
+        return Alert("Ты не в игре. Нажми «🙋 Войти» под сообщением о раунде или напиши /join.")
 
     def ranking(self) -> list[Player]:
         return sorted(self.players.values(), key=lambda p: -p.score)
@@ -583,7 +586,7 @@ class Game:
         lines = [f"{m} {esc(p.name)} — <b>{num(p.score)}</b>  <i>(✅ {p.right} · ❌ {p.wrong})</i>"
                  for m, p in zip(medals, self.ranking())]
         with contextlib.suppress(TelegramAPIError):
-            await self.send("🎉 <b>Игра окончена!</b>\n\n" + ("\n".join(lines) or "Никто не играл."),
+            await self.send("🎉 <b>Игра окончена!</b>\n\n" + ("\n".join(lines) or "Никто не играл."), keyboard([NEW_GAME]),
                             rich=looks.results(self), screen=self.score_screen("🎉 Итоги игры", medals=True),
                             caption="🎉 <b>Игра окончена!</b>\n\n" + "\n".join(
                                 f"{esc(p.name)}: ✅ {p.right} · ❌ {p.wrong}" for p in self.ranking()))
@@ -601,7 +604,7 @@ class Game:
             title = f"🎬 Раунд {number + 1}: {esc(rnd.name)}"
             comment = f"\n<i>{esc(rnd.comments)}</i>" if rnd.comments else ""
             await self.send(f"<b>{title}</b>{comment}\n\n" + "\n".join(f"• {t}" for t in themes),
-                            rich=looks.round_intro(title, esc(rnd.comments), themes),
+                            keyboard(*self.hub.chat_buttons(self)), rich=looks.round_intro(title, esc(rnd.comments), themes),
                             screen=partial(tv.round_intro, f"РАУНД {number + 1}", rnd.name, [t.name for t in rnd.themes]),
                             caption=f"<b>{title}</b>{comment}" + "".join(
                                 f"\n• {esc(t.name)} — <i>{esc(t.comments)}</i>" for t in rnd.themes if t.comments))
