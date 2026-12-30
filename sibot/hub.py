@@ -9,25 +9,31 @@ import logging
 import re
 import time
 from pathlib import Path
+from typing import Callable
 
 from aiogram import Bot
 from aiogram.methods import GetChatMember
 from aiogram.types import CallbackQuery, InlineKeyboardButton as Btn, Message, User
 
 from . import looks, rules
+from .access import DENIED, Access
 from .game import Alert, Game, NextRound, Player, SkipQuestion, Stage, StopGame, cut, esc, keyboard, num
 from .library import Library
 from .pack import PackError
 from .tg import Tg
+from .update import Updater
 
 log = logging.getLogger(__name__)
 PAGE = 8
 
 
 class Hub:
-    def __init__(self, bot: Bot, username: str, library: Library, data: Path):
+    def __init__(self, bot: Bot, username: str, library: Library, data: Path, owner: int = 0):
         self.bot, self.username, self.library = bot, username, library
         self.tg = Tg(bot, self.migrate)
+        self.access = Access(data, owner)
+        self.updater = Updater(Path(__file__).resolve().parent.parent)
+        self.restart: Callable[[int, str], None] | None = None  # ставит __main__: остановиться и запуститься снова
         self.saves = data / "games"
         self.saves.mkdir(parents=True, exist_ok=True)
         self.games: dict[int, Game] = {}  # по чату
@@ -110,7 +116,8 @@ class Hub:
             pack += f"\n<i>Авторы: {esc(cut(', '.join(p.authors), 200))}</i>" if p.authors else ""
             pack += f"\n⚠️ Не прочиталось файлов: {len(game.pack.failed)}" if game.pack.failed else ""
         else:
-            pack = "не выбран. Пришли файл .siq ответом на это сообщение или в личку боту"
+            pack = "не выбран. Его выбирает админ бота: «📦 Пак» или файл .siq ответом сюда" if self.access.owner else \
+                "не выбран. Пришли файл .siq ответом на это сообщение или в личку боту"
         host = "🤖 без ведущего, проверяет бот" if game.auto else esc(game.host.name) if game.host else "нужен"
         names = ", ".join(esc(p.name) for p in game.players.values()) or "пока никого"
         text = (f"🎲 <b>Своя игра</b>\n\n📦 Пак: {pack}\n🎤 Ведущий: {host}\n"
@@ -216,8 +223,8 @@ class Hub:
             [b("🔁 Простой пульт", "plain")] if game.settings["pult"] == "widget" and not self.no_widgets else [])
 
     async def is_boss(self, game: Game, user: int) -> bool:
-        """Ведущий, админ чата, а в игре без ведущего — любой игрок."""
-        if game.is_host(user) or (game.auto and user in game.players):
+        """Ведущий, владелец бота, админ чата, а в игре без ведущего — любой игрок."""
+        if game.is_host(user) or self.access.is_owner(user) or (game.auto and user in game.players):
             return True
         member = await self.tg.soft(GetChatMember(chat_id=game.chat_id, user_id=user))
         return member is not None and member.status in ("creator", "administrator")
@@ -255,6 +262,8 @@ class Hub:
         return await self.host_control(game, uid, action, arg, message)
 
     async def lobby_control(self, game: Game, uid: int, action: str, arg: str) -> str | None:
+        if (action in ("pk", "in") or action == "view" and arg.startswith("packs")) and not self.access.packs(uid):
+            return Alert(DENIED)
         if action == "unhost":
             if not await self.is_boss(game, uid):
                 return None

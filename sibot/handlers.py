@@ -9,15 +9,17 @@ from aiogram import F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import JOIN_TRANSITION, ChatMemberUpdatedFilter, Command, CommandObject, CommandStart
-from aiogram.methods import AnswerWidgetQuery
+from aiogram.methods import AnswerWidgetQuery, SendMessage
 from aiogram.types import BotCommand, CallbackQuery, ChatMemberUpdated, Message, WidgetQuery
 
 from . import looks
+from .access import DENIED
 from .download import Downloader
 from .editor import Editor
-from .game import Alert, Btn, esc, keyboard
+from .game import Alert, Btn, cut, esc, keyboard
 from .hub import Hub
 from .pack import PackError
+from .update import UpdateError
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -27,6 +29,7 @@ SIQ = F.document.file_name.lower().endswith(".siq")
 
 COMMANDS = [BotCommand(command=c, description=d) for c, d in (
     ("game", "Новая игра"), ("create", "Создать или изменить пак"),
+    ("packs", "Все паки"), ("admin", "Админы бота"), ("update", "Проверить обновления"),
     ("join", "Войти в игру"), ("leave", "Выйти из игры"), ("score", "Счёт"),
     ("panel", "Пульт ведущего"), ("pause", "Пауза / продолжить"), ("skip", "Пропустить вопрос"),
     ("next", "Следующий раунд"), ("nohost", "Доиграть без ведущего"), ("stop", "Закончить игру"), ("help", "Как играть"))]
@@ -68,7 +71,7 @@ async def start(message: Message, command: CommandObject, hub: Hub, editor: Edit
     if payload.startswith("h_"):
         await hub.tg(message.answer(await hub.become_host(payload[2:], message.from_user)))
     elif payload == "e":
-        await editor.open(message.from_user)
+        await create(message, hub, editor)
     elif payload == "p":
         if not await hub.open_prompt(message.from_user.id):
             await hub.tg(message.answer("Готово! Когда понадобится ставка или секретный ответ, я напишу сюда."))
@@ -77,7 +80,10 @@ async def start(message: Message, command: CommandObject, hub: Hub, editor: Edit
 
 
 @router.message(Command("create", "edit"), PRIVATE)
-async def create(message: Message, editor: Editor) -> None:
+async def create(message: Message, hub: Hub, editor: Editor) -> None:
+    if not hub.access.packs(message.from_user.id):
+        await hub.tg(message.answer(DENIED))
+        return
     await editor.open(message.from_user)
 
 
@@ -85,6 +91,134 @@ async def create(message: Message, editor: Editor) -> None:
 async def create_in_group(message: Message, hub: Hub) -> None:
     await hub.reply(message.answer("🛠 Паки собираем в личке, чтобы никто не увидел ответы.", reply_markup=keyboard(
         [Btn(text="Открыть редактор", url=hub.link("e"))])))
+
+
+@router.message(Command("packs"), PRIVATE)
+async def packs(message: Message, hub: Hub) -> None:
+    if not hub.access.packs(message.from_user.id):
+        await hub.tg(message.answer(DENIED))
+        return
+    text, kb = hub.access.packs_view(hub.library)
+    await hub.tg(message.answer(text, reply_markup=kb))
+
+
+@router.message(Command("admin"), PRIVATE)
+async def admin(message: Message, hub: Hub) -> None:
+    access, user = hub.access, message.from_user
+    if not access.owner:
+        await hub.tg(message.answer("У бота не указан владелец: впиши OWNER_ID в .env. Пока паки доступны всем."))
+    elif access.is_owner(user.id):
+        text, kb = access.admins_view()
+        await hub.tg(message.answer(text, reply_markup=kb))
+    elif access.request(user):
+        text, kb = access.ask_view(user.id)
+        await hub.tg.soft(SendMessage(chat_id=access.owner, text=text, reply_markup=kb))
+        await hub.tg(message.answer("📨 Заявка отправлена владельцу. Напишу, когда он ответит."))
+    else:
+        await hub.tg(message.answer({
+            "admin": "✅ Ты админ: паки — /packs, редактор — /create, обновить бота — /update.",
+            "wait": "⏳ Заявка уже у владельца, жди ответа."}.get(access.state(user.id), "🚫 Владелец не дал доступ.")))
+
+
+@router.message(Command("update"), PRIVATE)
+async def update(message: Message, hub: Hub) -> None:
+    if not hub.access.staff(message.from_user.id):
+        await hub.tg(message.answer("Обновлять бота могут только владелец и админы."))
+        return
+    note = await hub.tg(message.answer("🔄 Проверяю обновления…"))
+    text, kb = await news_view(hub)
+    await hub.tg.soft(note.edit_text(text, reply_markup=kb))
+
+
+async def news_view(hub: Hub):
+    again = [Btn(text="🔄 Проверить ещё раз", callback_data="a:upd::")]
+    try:
+        news = await hub.updater.check()
+    except UpdateError as e:
+        return f"⚠️ Не получилось проверить: {esc(str(e))}", keyboard(again)
+    if not news.log:
+        return f"✅ Стоит последняя версия, <code>{news.current[:7]}</code>.", keyboard(again)
+    changes = "\n".join(f"• {esc(cut(line, 150))}" for line in news.log)
+    return f"🆕 <b>Есть обновление</b>\n\n{changes}\n\nБот перезапустится, это займёт до минуты.", keyboard(
+        [Btn(text="⬇️ Обновить и перезапустить", callback_data=f"a:upd!:{news.target}:", style="success")])
+
+
+async def staff_button(hub: Hub, message: Message, action: str, arg: str) -> str | None:
+    """Обновление и перезапуск. Права уже проверены."""
+    async def show(text: str, kb=None) -> None:
+        await hub.tg.soft(message.edit_text(text, reply_markup=kb))
+    if action == "upd":
+        await show("🔄 Проверяю обновления…")
+        await show(*await news_view(hub))
+        return None
+    if hub.updater.lock.locked():
+        return "Уже обновляюсь"
+    if any(g.status == "running" for g in hub.games.values()):
+        return Alert("Сейчас идёт игра. Закончи её и попробуй снова.")
+    if hub.restart is None:
+        return Alert("Перезапустить себя не могу: бот запущен без сторожа.")
+    async with hub.updater.lock:
+        if action == "upd!":
+            await show("⬇️ Обновляюсь…")
+            try:
+                await hub.updater.install(arg)
+            except UpdateError as e:
+                await show(f"⚠️ {esc(str(e))}", keyboard([Btn(text="🔄 Проверить ещё раз", callback_data="a:upd::")]))
+                return None
+            if any(g.status == "running" for g in hub.games.values()):  # начали, пока качали
+                await show("✅ Новая версия скачана. Включится после перезапуска: идёт игра.",
+                           keyboard([Btn(text="♻️ Перезапустить", callback_data="a:restart::")]))
+                return None
+        await show("♻️ Перезапускаюсь…")
+        hub.restart(message.chat.id, "✅ Обновился и снова работаю." if action == "upd!" else "✅ Перезапустился и снова работаю.")
+    return None
+
+
+async def access_button(query: CallbackQuery, hub: Hub, editor: Editor) -> str | None:
+    """Кнопки «a:…»: заявки и список паков. Права проверяются при каждом нажатии."""
+    _, action, arg, _ = query.data.split(":", 3)
+    access, user, message = hub.access, query.from_user.id, query.message
+    if not isinstance(message, Message):
+        return None
+
+    async def show(view) -> None:
+        await hub.tg.soft(message.edit_text(view[0], reply_markup=view[1]))
+    if action in ("upd", "upd!", "restart"):
+        return await staff_button(hub, message, action, arg) if access.staff(user) else None
+    if action in ("yes", "no"):
+        if not access.is_owner(user):
+            return None
+        before = access.state(int(arg))
+        if not access.decide(int(arg), action == "yes"):
+            return "Такой заявки нет"
+        if access.state(int(arg)) != before:
+            await hub.tg.soft(SendMessage(chat_id=int(arg), text="✅ Владелец принял тебя в админы. Паки: /packs, редактор: /create, обновление бота: /update."
+                                          if action == "yes" else "🚫 Доступа к пакам нет: так решил владелец."))
+        await show(access.admins_view())
+        return "Принят" if action == "yes" else "Доступа нет"
+    if not access.packs(user):
+        return Alert(DENIED)
+    if action == "packs":
+        await show(access.packs_view(hub.library, int(arg)))
+        return None
+    name = dict(hub.library.list()).get(arg)
+    if name is None:
+        await show(access.packs_view(hub.library))
+        return "Этого пака уже нет"
+    if action == "pack":
+        await show(access.pack_view(user, arg, name, editor.offer(user, arg)))
+    elif action in ("del", "del!"):
+        if not access.is_owner(user):
+            return Alert("Удалять паки может только владелец бота.")
+        if any(g.pack and g.pack.id == arg for g in hub.games.values()):
+            return Alert("Этот пак сейчас выбран в игре. Удали его, когда она закончится.")
+        if action == "del":
+            await show(access.delete_view(arg, name))
+        else:
+            hub.library.remove(arg)
+            await show(access.packs_view(hub.library))
+            return "Удалил"
+    return None
 
 
 @router.message(Command("help"))
@@ -146,6 +280,9 @@ async def control(message: Message, command: CommandObject, hub: Hub) -> None:
 @router.message(SIQ)
 async def receive_pack(message: Message, hub: Hub, downloader: Downloader, data: Path, editor: Editor) -> None:
     private = message.chat.type == ChatType.PRIVATE
+    if not hub.access.packs(message.from_user.id):
+        await hub.reply(message.answer(DENIED))
+        return
     if private and editor.wants_siq(message.from_user.id):
         await editor.on_message(message)
         return
@@ -194,7 +331,13 @@ async def receive_pack(message: Message, hub: Hub, downloader: Downloader, data:
 async def button(query: CallbackQuery, hub: Hub, editor: Editor) -> None:
     text = None
     try:
-        text = await (editor if (query.data or "").startswith("e:") else hub).on_callback(query)
+        data = query.data or ""
+        if data.startswith("a:"):
+            text = await access_button(query, hub, editor)
+        elif data.startswith("e:"):
+            text = await editor.on_callback(query) if hub.access.packs(query.from_user.id) else Alert(DENIED)
+        else:
+            text = await hub.on_callback(query)
     except (ValueError, IndexError):
         log.warning("странная кнопка %r", query.data)
     finally:
@@ -223,13 +366,14 @@ async def text_message(message: Message, hub: Hub, editor: Editor) -> None:
     expected, reply = await hub.on_text(message.chat.id, message.from_user.id, message.text, private)
     if reply:
         await hub.reply(message.reply(esc(reply)))
-    if private and not expected:  # сначала игра, потом редактор
+    if private and not expected and hub.access.packs(message.from_user.id):  # сначала игра, потом редактор
         await editor.on_message(message)
 
 
 @router.message(PRIVATE, F.photo | F.audio | F.voice | F.video | F.video_note | F.animation | F.sticker | F.document)
-async def media_message(message: Message, editor: Editor) -> None:
-    await editor.on_message(message)
+async def media_message(message: Message, hub: Hub, editor: Editor) -> None:
+    if hub.access.packs(message.from_user.id):
+        await editor.on_message(message)
 
 
 @router.message(F.migrate_to_chat_id)

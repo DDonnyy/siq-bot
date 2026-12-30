@@ -301,7 +301,8 @@ class Editor:
             [b(s, "📝 О паке", "view", arg="about"), b(s, "🔎 Найти", "ask", arg="find")],
             [b(s, f"🔍 Проверка: {bad}" if bad else "✅ Ошибок нет", "check")],
             [b(s, "💾 Скачать .siq", "export", style="success"), b(s, "🎲 Для игры", "publish", style="success")],
-            [b(s, "📃 Вопросы текстом", "dump"), b(s, "🗑 Удалить пак", "view", arg="delete")],
+            [b(s, "📃 Вопросы текстом", "dump")]
+            + ([b(s, "🗑 Удалить пак", "view", arg="delete")] if self.hub.access.delete_drafts(s.user) else []),
             self.undo_row(s) + [b(s, "← Мои паки", "view", arg="home")])
 
     def view_delete(self, s: Session):
@@ -636,7 +637,7 @@ class Editor:
         s.ask = Ask("new", arg=arg)
 
     async def do_openlib(self, s: Session, path, arg: str) -> str | None:
-        if arg not in self.offers.get(s.user, ()):
+        if arg not in self.offers.get(s.user, ()) or not (self.hub.library.root / Path(arg).name / "pack.siq").exists():
             return "Пришли этот пак ещё раз"
         await self.drop_screen(s)
         await self.open_siq(s, self.hub.library.root / arg / "pack.siq")
@@ -647,6 +648,8 @@ class Editor:
         return "Вернул как было" if s.draft.undo() else "Отменять больше нечего"
 
     async def do_drop(self, s: Session, path, arg: str) -> str:
+        if not self.hub.access.delete_drafts(s.user):
+            raise PackError("Удалять паки может только владелец бота.")
         self.drafts.delete(s.draft)
         self.go(s, "home", ())
         return "Удалил"

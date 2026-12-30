@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
 import os
 import sys
@@ -10,6 +12,7 @@ from urllib.request import getproxies
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.methods import SendMessage
 from aiogram.types import LinkPreviewOptions
 
 from .download import Downloader
@@ -18,6 +21,7 @@ from .editor import Editor
 from .handlers import COMMANDS, router
 from .hub import Hub
 from .library import Library
+from .update import CHILD, RESTART, supervise
 
 
 def load_env(path: Path) -> None:
@@ -41,7 +45,15 @@ def find_proxy() -> str | None:
     return proxy.replace("https://", "http://", 1) or None  # до самого прокси соединение без TLS
 
 
-async def main() -> None:
+async def greet(hub: Hub, note: Path) -> None:
+    """После перезапуска пишет тому, кто его попросил."""
+    if note.exists():
+        chat, text = json.loads(note.read_text("utf-8"))
+        note.unlink()
+        await hub.tg.soft(SendMessage(chat_id=chat, text=text))
+
+
+async def main() -> int:
     load_env(Path(".env"))
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     token = os.getenv("BOT_TOKEN")
@@ -56,21 +68,34 @@ async def main() -> None:
         parse_mode="HTML", link_preview=LinkPreviewOptions(is_disabled=True)))
     downloader = Downloader(bot, data, int(os.getenv("API_ID") or 0), os.getenv("API_HASH", ""),
                             int(os.getenv("MAX_PACK_MB") or 500), proxy)
+    code, note, stopping = 0, data / "restart.json", set()
     try:
         me = await bot.get_me()
         await downloader.start()
-        hub = Hub(bot, me.username, Library(data, Path(os.getenv("PACKS_DIR", "packs"))), data)
+        hub = Hub(bot, me.username, Library(data, Path(os.getenv("PACKS_DIR", "packs"))), data,
+                  int(os.getenv("OWNER_ID") or 0))
         await bot.set_my_commands(COMMANDS)
         await hub.announce_restored()
         dispatcher = Dispatcher(hub=hub, downloader=downloader, data=data,
                                 editor=Editor(hub, Drafts(data), downloader, data))
         dispatcher.include_router(router)
         dispatcher.shutdown.register(hub.shutdown)
+
+        def restart(chat: int, text: str) -> None:
+            nonlocal code
+            code = RESTART
+            note.write_text(json.dumps([chat, text]), "utf-8")
+            stopping.add(asyncio.create_task(dispatcher.stop_polling()))
+        if os.getenv(CHILD):
+            hub.restart = restart
+        with contextlib.suppress(Exception):
+            await greet(hub, note)
         await dispatcher.start_polling(bot)
     finally:
         await downloader.stop()
         await bot.session.close()
+    return code
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()) if os.getenv(CHILD) else supervise())
