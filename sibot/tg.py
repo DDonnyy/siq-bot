@@ -19,6 +19,7 @@ RETRY_MARGIN = 0.5  # секунд сверх того, что просит Те
 class Tg:
     def __init__(self, bot: Bot, on_migrate: Callable[[int, int], None]):
         self.bot, self.on_migrate = bot, on_migrate
+        self.limits = 0  # сколько раз Телеграм просил подождать
 
     async def __call__(self, method: TelegramMethod) -> Any:
         failures = 0
@@ -26,6 +27,7 @@ class Tg:
             try:
                 return await self.bot(method)
             except TelegramRetryAfter as e:
+                self.limits += 1
                 log.info("лимит Телеграма, жду %s с", e.retry_after)
                 await asyncio.sleep(e.retry_after + RETRY_MARGIN)
             except TelegramMigrateToChat as e:

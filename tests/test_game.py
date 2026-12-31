@@ -146,18 +146,85 @@ def test_reading_time(image, chars, seconds):
     assert reading_time(SimpleNamespace(content=content), chars) == seconds
 
 
+@pytest.mark.parametrize("kind, name", [("video", "v.webm"), ("image", "Ответ Омела.png"), ("audio", "a.mp3")])
+async def test_buttons_never_move(tmp_path, monkeypatch, kind, name):
+    """От показа вопроса до ответа, и после чужой ошибки, таймер, «Пас» и «Ответить» стоят на своих местах."""
+    monkeypatch.setattr(Game, "TIME_SCALE", 0.06)
+    q = question(100, ref(kind, name) + text("Что это?"), "О")
+    world, hub, game = await table(tmp_path, q, files=packs.media(tmp_path / "m"))
+    seen, check = [], world._markup
+
+    def spy(markup):
+        rows = [[b.text for b in row] for row in markup.inline_keyboard] if hasattr(markup, "inline_keyboard") else []
+        if any("Пас" in t for row in rows for t in row):
+            seen.append(rows)
+        check(markup)
+    world._markup = spy
+    await press(world, A)
+    await world.write(A, "мимо", GROUP)
+    await judge(world, 1)
+    await open_button(world)
+    seen_before = len(seen)
+    await until(lambda: any("⏱ 1 с" in r[0][0] for r in seen[seen_before:]))
+    assert {r[1][0] for r in seen} == {"⏳ Кнопка появится здесь", "🔴 ОТВЕТИТЬ"}
+    for top, bottom in seen:
+        assert len(top) == 2 and top[0].startswith("⏱") and top[1].startswith("🙈 Пас")
+        assert bottom in (["⏳ Кнопка появится здесь"], ["🔴 ОТВЕТИТЬ"])
+    game.task.cancel()
+
+
+async def test_countdown_marks(tmp_path):
+    """После 3 идут 2 и 1, а если Телеграм попросил подождать — до конца игры только редкий шаг."""
+    world, hub = setup(tmp_path)
+    game = Game(hub, GROUP)
+
+    async def marks(seconds, limit_at=None, **kwargs):
+        seen = []
+
+        def tick(left):
+            seen.append(left)
+            hub.tg.limits += left == limit_at
+        with game.open_stage() as stage:
+            await game.countdown(stage, seconds, tick, **kwargs)
+        return seen
+    assert await marks(15, step=3, last=3) == [12, 9, 6, 3, 2, 1]
+    assert await marks(7.4, step=3, last=3) == [6, 3, 2, 1]
+    assert await marks(3, step=3, last=3) == [2, 1]
+    assert await marks(30, last=3) == [25, 20, 15, 10, 5, 3, 2, 1]
+    assert await marks(30) == [25, 20, 15, 10, 5]
+    assert await marks(12, limit_at=3, step=3, last=3) == [9, 6, 3]
+    assert await marks(15, step=3, last=3) == [12, 9, 6, 3]
+
+
+async def test_pass_counter(tmp_path, monkeypatch):
+    """На кнопке видно, сколько игроков спасовало; повторное нажатие не считается."""
+    monkeypatch.setattr(Game, "TIME_SCALE", 0.06)
+    world, hub, game = await table(tmp_path, question(100, text("В"), "О"), players=(A, B, C))
+    m = await open_button(world)
+    passes = lambda: next((b.text for b in buttons(last(world, "p") or m) if "Пас" in b.text), "")  # noqa: E731
+    assert passes() == "🙈 Пас"
+    for user in (A, A, B):
+        await world.click(user, m, find(m, "p")[0])
+    await until(lambda: passes() == "🙈 Пас · 2")
+    await world.click(C, m, find(m, "a")[0])
+    await until(lambda: said(world, "Отвечает Игрок&2"))
+    game.task.cancel()
+
+
 async def test_answer_button_is_hidden_until_open(tmp_path, monkeypatch):
     """По умолчанию, пока рано, видны только время и «Пас»; спасовать можно и заранее."""
     monkeypatch.setattr(Game, "TIME_SCALE", 0.06)
     world, hub, game = await table(tmp_path, question(100, text("слово " * 40), "О"))
     m = await until(lambda: last(world, "p"))
     rows = lambda: [[b.text for b in row] for row in m.reply_markup.inline_keyboard]  # noqa: E731
-    assert rows() in ([["🙈 Пас"], ["⏱ 15 с"]], [["🙈 Пас"], ["⏱"]])
+    assert rows() in [[[timer, "🙈 Пас"], ["⏳ Кнопка появится здесь"]] for timer in ("⏱", "⏱ 15 с")]
+    await world.click(A, m, buttons(m)[-1].callback_data)  # на заглушку жать можно, штрафа нет
+    assert not world.popups
     await world.click(A, m, find(m, "p")[0])
     await world.click(B, m, find(m, "p")[0].replace(":p:", ":a:"))  # подделанное раннее нажатие
     assert not game.stage.future.done()
     m = await open_button(world)
-    assert rows() == [["⏱ 15 с", "🙈 Пас"], ["🔴 ОТВЕТИТЬ"]]  # на месте таймера, высота та же
+    assert rows() == [["⏱ 15 с", "🙈 Пас · 1"], ["🔴 ОТВЕТИТЬ"]]
     await world.click(B, m, find(m, "a")[0])
     await until(lambda: said(world, "Отвечает Игрок&1"))
     game.task.cancel()

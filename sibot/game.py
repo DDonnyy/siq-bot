@@ -137,6 +137,7 @@ class Game:
         self.lobby_message: int | None = None
         self.preparing = ""
         self.view = "main"
+        self.limits = hub.tg.limits  # сколько отказов Телеграма было до игры
         self.editing: tuple[int, int] | None = None  # (кто правит, чей счёт)
         self.stage: Stage | None = None
         self.paused = False
@@ -244,17 +245,21 @@ class Game:
             await asyncio.wait({self._painter})
         return await self.set_kb(message, kb)
 
-    async def countdown(self, stage: Stage, seconds: float, tick: Callable[[int], Any], step: int = TICK) -> Any:
-        """wait(), который каждые step секунд зовёт tick(сколько осталось)."""
+    async def countdown(self, stage: Stage, seconds: float, tick: Callable[[int], Any], step: int = TICK,
+                        last: int = 0) -> Any:
+        """wait(), который каждые step секунд, а последние last — каждую, зовёт tick(сколько осталось)."""
         left = seconds
-        while left > step:
-            mark = (math.ceil(left / step) - 1) * step
+        while True:
+            if self.hub.tg.limits != self.limits:  # Телеграм просил реже — до конца игры не частим
+                last = 0
+            mark = math.ceil(left) - 1 if left <= last else max((math.ceil(left / step) - 1) * step, last)
+            if mark <= 0:
+                return await self.wait(stage, left)
             result = await self.wait(stage, left - mark)
             if result is not TIMEOUT:
                 return result
             left = mark
             tick(mark)
-        return await self.wait(stage, left)
 
     async def wait_answer(self, stage: Stage, player: Player, seconds: float) -> Any:
         """Ждёт ответа и показывает под вопросом, сколько на него осталось."""
@@ -797,13 +802,14 @@ class Game:
 
         with self.open_stage() as stage:
             def rows(left: float = 0) -> InlineKeyboardMarkup:
-                # Рядов всегда два, «Ответить» встаёт на место нижнего: под пальцем ничего не прыгает.
-                timer, skip_button = stage.button(f"⏱ {math.ceil(left)} с" if left else "⏱", "n"), stage.button("🙈 Пас", "p")
-                if opened:
-                    return keyboard([timer, skip_button], [stage.button("🔴 ОТВЕТИТЬ", "a", style="danger")])
-                if self.settings["false_start"] < 0:
-                    return keyboard([skip_button], [timer])
-                return keyboard([timer, skip_button], [stage.button("⏳ Рано…", "a")])
+                # Все три кнопки всегда на своих местах, меняется только нижняя: под пальцем ничего не прыгает.
+                timer = stage.button(f"⏱ {math.ceil(left)} с" if left else "⏱", "n")
+                # Счётчик пасов меняется вместе с таймером: лишних правок Телеграм не любит.
+                skip_button = stage.button(f"🙈 Пас · {len(passed)}" if passed else "🙈 Пас", "p")
+                hidden = self.settings["false_start"] < 0
+                return keyboard([timer, skip_button], [
+                    stage.button("🔴 ОТВЕТИТЬ", "a", style="danger") if opened
+                    else stage.button("⏳ Кнопка появится здесь", "n") if hidden else stage.button("⏳ Рано…", "a")])
 
             def tick(left: float) -> None:
                 self.paint(message, rows(left))
@@ -852,7 +858,7 @@ class Game:
                 delay = max(playing, reading) if self.settings["media_wait"] else reading
                 tick(delay)
                 self.spawn(self.update_card("⏳ Кнопка ещё закрыта", seconds=delay))
-                await self.countdown(stage, delay, tick, step=3 if delay <= 20 else TICK)  # стадия живая и ловит фальстарты
+                await self.countdown(stage, delay, tick, step=3 if delay <= 20 else TICK, last=3)  # стадия живая и ловит фальстарты
                 # Кнопку могли открыть раньше конца медиа — тогда добавим остаток к таймеру.
                 window += max(0.0, playing - delay)
                 opened = True
@@ -865,7 +871,7 @@ class Game:
             self.spawn(self.update_card("🔴 Кто ответит?", seconds=window))
             if all(p in tried or p in passed for p in self.players):
                 stage.finish(None)  # спасовали ещё до открытия кнопки
-            user = await self.countdown(stage, window, tick, step=3 if window <= 20 else TICK)
+            user = await self.countdown(stage, window, tick, step=3 if window <= 20 else TICK, last=3)
         self.board_message = message
         self.paint(message)
         if user is TIMEOUT or user is None:
