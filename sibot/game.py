@@ -259,7 +259,8 @@ class Game:
             if result is not TIMEOUT:
                 return result
             left = mark
-            tick(mark)
+            if not self.hub.tg.crowded(self.chat_id):  # иначе Телеграм задержит и саму кнопку
+                tick(mark)
 
     async def wait_answer(self, stage: Stage, player: Player, seconds: float) -> Any:
         """Ждёт ответа и показывает под вопросом, сколько на него осталось."""
@@ -858,7 +859,7 @@ class Game:
                 delay = max(playing, reading) if self.settings["media_wait"] else reading
                 tick(delay)
                 self.spawn(self.update_card("⏳ Кнопка ещё закрыта", seconds=delay))
-                await self.countdown(stage, delay, tick, step=3 if delay <= 20 else TICK, last=3)  # стадия живая и ловит фальстарты
+                await self.countdown(stage, delay, tick, step=10, last=2)  # стадия живая и ловит фальстарты
                 # Кнопку могли открыть раньше конца медиа — тогда добавим остаток к таймеру.
                 window += max(0.0, playing - delay)
                 opened = True
@@ -871,7 +872,7 @@ class Game:
             self.spawn(self.update_card("🔴 Кто ответит?", seconds=window))
             if all(p in tried or p in passed for p in self.players):
                 stage.finish(None)  # спасовали ещё до открытия кнопки
-            user = await self.countdown(stage, window, tick, step=3 if window <= 20 else TICK, last=3)
+            user = await self.countdown(stage, window, tick, last=2)
         self.board_message = message
         self.paint(message)
         if user is TIMEOUT or user is None:

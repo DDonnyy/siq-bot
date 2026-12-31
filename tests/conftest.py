@@ -10,6 +10,7 @@ from sibot.game import Game
 def fast(monkeypatch):
     monkeypatch.setattr(Game, "TIME_SCALE", 0.004)
     monkeypatch.setattr(tg, "RETRY_MARGIN", 0)
+    monkeypatch.setattr(tg, "MINUTE", 0)  # время ускорено, минутный лимит проверяет свой тест
 
 
 @pytest.fixture(autouse=True)

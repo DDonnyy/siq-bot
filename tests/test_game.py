@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from aiogram.types import Document
 
+from sibot import tg
 from sibot.download import Downloader
 from sibot.game import Game, SkipQuestion, StopGame, reading_time
 from sibot.hub import Hub
@@ -173,8 +174,8 @@ async def test_buttons_never_move(tmp_path, monkeypatch, kind, name):
     game.task.cancel()
 
 
-async def test_countdown_marks(tmp_path):
-    """После 3 идут 2 и 1, а если Телеграм попросил подождать — до конца игры только редкий шаг."""
+async def test_countdown_marks(tmp_path, monkeypatch):
+    """В конце идут 2 и 1, а если Телеграм попросил подождать — до конца игры только редкий шаг."""
     world, hub = setup(tmp_path)
     game = Game(hub, GROUP)
 
@@ -187,13 +188,19 @@ async def test_countdown_marks(tmp_path):
         with game.open_stage() as stage:
             await game.countdown(stage, seconds, tick, **kwargs)
         return seen
-    assert await marks(15, step=3, last=3) == [12, 9, 6, 3, 2, 1]
-    assert await marks(7.4, step=3, last=3) == [6, 3, 2, 1]
-    assert await marks(3, step=3, last=3) == [2, 1]
-    assert await marks(30, last=3) == [25, 20, 15, 10, 5, 3, 2, 1]
+    assert await marks(15, last=2) == [10, 5, 2, 1]
+    assert await marks(6, step=10, last=2) == [2, 1]
+    assert await marks(25, step=10, last=2) == [20, 10, 2, 1]
     assert await marks(30) == [25, 20, 15, 10, 5]
-    assert await marks(12, limit_at=3, step=3, last=3) == [9, 6, 3]
-    assert await marks(15, step=3, last=3) == [12, 9, 6, 3]
+    monkeypatch.setattr(tg, "MINUTE", 60)
+    for _ in range(tg.SPARE - 1):
+        await game.send("В")
+    assert await marks(3, last=2) == [2, 1]
+    await game.send("В")
+    assert await marks(15, last=2) == []  # группа у лимита: таймер молчит, остальное работает
+    monkeypatch.setattr(tg, "MINUTE", 0)
+    assert await marks(15, limit_at=2, last=2) == [10, 5, 2]
+    assert await marks(15, last=2) == [10, 5]
 
 
 async def test_pass_counter(tmp_path, monkeypatch):
@@ -491,10 +498,10 @@ async def test_timers_and_cleanup(tmp_path, monkeypatch):
                 seen.extend(b.text for b in buttons(m) if not seen or b.text != seen[-1])
         return any(piece in t for t in seen)
     await until(lambda: watch("ОТВЕТИТЬ"))
-    assert "⏳ Рано…" in seen and "⏱ 3 с" in seen
+    assert "⏳ Рано…" in seen and "⏱ 2 с" in seen
     seen.clear()
-    await until(lambda: watch("⏱ 6 с"))
-    assert {"⏱ 15 с", "⏱ 12 с", "⏱ 9 с"} <= set(seen) and {t for t in seen if "ОТВЕТ" in t} == {"🔴 ОТВЕТИТЬ"}
+    await until(lambda: watch("⏱ 2 с"))
+    assert {"⏱ 15 с", "⏱ 10 с", "⏱ 5 с"} <= set(seen) and {t for t in seen if "ОТВЕТ" in t} == {"🔴 ОТВЕТИТЬ"}
     question_id = last(world, "a").message_id
     await press(world, A)
     await until(lambda: watch("Игрок&0 · 5 с"))

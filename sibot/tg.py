@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections import defaultdict, deque
 from typing import Any, Callable
 
 from aiogram import Bot
@@ -14,16 +16,29 @@ log = logging.getLogger(__name__)
 
 
 RETRY_MARGIN = 0.5  # секунд сверх того, что просит Телеграм
+MINUTE = 60.0
+SPARE = 13  # в группе можно около 20 сообщений и правок в минуту; остальное бережём для вопросов и кнопок
 
 
 class Tg:
     def __init__(self, bot: Bot, on_migrate: Callable[[int, int], None]):
         self.bot, self.on_migrate = bot, on_migrate
         self.limits = 0  # сколько раз Телеграм просил подождать
+        self._sent: dict[int, deque[float]] = defaultdict(deque)  # группа → когда туда писали
+
+    def crowded(self, chat: int) -> bool:
+        """Группа близко к лимиту: необязательные правки вроде таймера лучше пропустить."""
+        sent = self._sent[chat]
+        while sent and sent[0] <= time.monotonic() - MINUTE:
+            sent.popleft()
+        return len(sent) >= SPARE
 
     async def __call__(self, method: TelegramMethod) -> Any:
         failures = 0
         while True:
+            chat = getattr(method, "chat_id", None)
+            if isinstance(chat, int) and chat < 0 and type(method).__name__.startswith(("Send", "Edit")):
+                self._sent[chat].append(time.monotonic())
             try:
                 return await self.bot(method)
             except TelegramRetryAfter as e:
