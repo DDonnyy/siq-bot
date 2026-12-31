@@ -69,7 +69,7 @@ class Crowd:
                 await w.click(someone, message, random.choice(options))
             return
         if press := find(message, "a"):
-            if "ОТВЕТИТЬ" in message.reply_markup.inline_keyboard[0][0].text:
+            if "ОТВЕТИТЬ" in message.reply_markup.inline_keyboard[-1][0].text:
                 for p in random.sample(list(self.players.values()), len(self.players)):
                     if random.random() > self.lazy:
                         await w.click(p, message, press[0])

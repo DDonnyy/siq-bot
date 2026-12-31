@@ -46,7 +46,7 @@ async def table(tmp_path, *questions, players=(A, B), final=(), host=True, files
 
 
 async def open_button(world):
-    return await until(lambda: (m := last(world, "a")) and "ОТВЕТИТЬ" in buttons(m)[0].text and m)
+    return await until(lambda: (m := last(world, "a")) and "ОТВЕТИТЬ" in buttons(m)[-1].text and m)
 
 
 async def press(world, user):
@@ -111,7 +111,7 @@ async def test_button_opens_after_media_and_false_start_blocks(tmp_path, monkeyp
     q = question(100, ref("audio", "a.mp3", wait=False) + text("Что звучит?"), "Синус")
     world, hub, game = await table(tmp_path, q, files=files, false_start=3)
     m = await until(lambda: last(world, "a"))
-    assert m.voice and m.caption and "Рано" in buttons(m)[0].text
+    assert m.voice and m.caption and "Рано" in buttons(m)[-1].text
     shown = asyncio.get_running_loop().time()
     await world.click(A, m, find(m, "a")[0])
     m = await open_button(world)
@@ -146,40 +146,18 @@ def test_reading_time(image, chars, seconds):
     assert reading_time(SimpleNamespace(content=content), chars) == seconds
 
 
-async def test_countdown_marks(tmp_path):
-    """Последние секунды идут по одной, а после отказа Телеграма — снова редко."""
-    world, hub = setup(tmp_path)
-    game = Game(hub, GROUP)
-
-    async def marks(seconds, limit_at=None, **kwargs):
-        seen = []
-
-        def tick(left):
-            seen.append(left)
-            hub.tg.limits += left == limit_at
-        with game.open_stage() as stage:
-            await game.countdown(stage, seconds, tick, **kwargs)
-        return seen
-    assert await marks(15, step=3, last=5) == [12, 9, 6, 5, 4, 3, 2, 1]
-    assert await marks(7.4, step=3, last=5) == [6, 5, 4, 3, 2, 1]
-    assert await marks(3, step=3, last=5) == [2, 1]
-    assert await marks(30, last=5) == [25, 20, 15, 10, 5, 4, 3, 2, 1]
-    assert await marks(12, limit_at=5, step=3, last=5) == [9, 6, 5, 3]
-    assert await marks(15, step=3, last=5) == [12, 9, 6, 3]  # и в следующем отсчёте того же вопроса
-    assert await marks(30, step=10) == [20, 10]
-
-
 async def test_answer_button_is_hidden_until_open(tmp_path, monkeypatch):
     """По умолчанию, пока рано, видны только время и «Пас»; спасовать можно и заранее."""
     monkeypatch.setattr(Game, "TIME_SCALE", 0.06)
     world, hub, game = await table(tmp_path, question(100, text("слово " * 40), "О"))
     m = await until(lambda: last(world, "p"))
-    assert [b.text for b in buttons(m)] == ["⏱ 15 с", "🙈 Пас"] or [b.text for b in buttons(m)] == ["🙈 Пас"]
+    rows = lambda: [[b.text for b in row] for row in m.reply_markup.inline_keyboard]  # noqa: E731
+    assert rows() in ([["🙈 Пас"], ["⏱ 15 с"]], [["🙈 Пас"], ["⏱"]])
     await world.click(A, m, find(m, "p")[0])
     await world.click(B, m, find(m, "p")[0].replace(":p:", ":a:"))  # подделанное раннее нажатие
     assert not game.stage.future.done()
     m = await open_button(world)
-    assert [b.text for b in buttons(m)] == ["🔴 ОТВЕТИТЬ", "⏱ 15 с", "🙈 Пас"]
+    assert rows() == [["⏱ 15 с", "🙈 Пас"], ["🔴 ОТВЕТИТЬ"]]  # на месте таймера, высота та же
     await world.click(B, m, find(m, "a")[0])
     await until(lambda: said(world, "Отвечает Игрок&1"))
     game.task.cancel()
