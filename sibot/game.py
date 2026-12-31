@@ -792,26 +792,30 @@ class Game:
 
         with self.open_stage() as stage:
             def rows(left: float = 0) -> InlineKeyboardMarkup:
-                time_left = f" · {math.ceil(left)} с" if left else ""
-                if not opened:
-                    return keyboard([stage.button(f"⏳ Рано{time_left or '…'}", "a"), stage.button("🙈 Пас", "p")])
-                return keyboard([stage.button(f"🔴 ОТВЕТИТЬ{time_left}", "a", style="danger")],
-                                [stage.button("🙈 Пас", "p")])
+                # Время — на своей кнопке: та, на которую жмут, не меняется под пальцем.
+                timer = [stage.button(f"⏱ {math.ceil(left)} с", "n")] if left else []
+                early = [] if self.settings["false_start"] < 0 else [stage.button("⏳ Рано…", "a")]
+                return keyboard([stage.button("🔴 ОТВЕТИТЬ", "a", style="danger")] if opened else early,
+                                [*timer, stage.button("🙈 Пас", "p")])
 
             def tick(left: float) -> None:
                 self.paint(message, rows(left))
 
-            # Лишние нажатия бот молча пропускает: на спам по кнопкам он не отвечает.
+            # Штраф за фальстарт идёт с открытия кнопки: до него нажавший раньше времени заблокирован бессрочно.
             def press(user: int, _: str):
                 if user not in self.players:
                     return self.join_hint(user)
                 if user in tried:
                     return None
-                now, block = loop.time(), self.settings["false_start"] * self.TIME_SCALE
-                if not opened:
-                    blocked[user] = now + block if block else 0
-                    return None
-                if now < blocked.get(user, 0) or user in pressed:
+                block, wait = self.settings["false_start"], blocked.get(user, 0) - loop.time()
+                if not opened or wait == math.inf:
+                    if block <= 0:
+                        return None
+                    blocked[user] = math.inf
+                    return f"🚫 Фальстарт! Твоя кнопка откроется на {block} с позже"
+                if wait > 0:
+                    return f"🚫 Фальстарт! Подожди ещё {math.ceil(wait / self.TIME_SCALE)} с"
+                if user in pressed:
                     return None
                 pressed.append(user)
 
@@ -848,12 +852,14 @@ class Game:
                 opened = True
                 if not await self.paint_now(message, rows(window)):
                     message = await self.send("🔴 Можно отвечать!", rows(window))
+                until = loop.time() + self.settings["false_start"] * self.TIME_SCALE
+                blocked.update(dict.fromkeys(blocked, until))
             else:
                 message = await self.verdict(message, note, rows(window))
             self.spawn(self.update_card("🔴 Кто ответит?", seconds=window))
             if all(p in tried or p in passed for p in self.players):
                 stage.finish(None)  # спасовали ещё до открытия кнопки
-            user = await self.countdown(stage, window, tick)
+            user = await self.countdown(stage, window, tick, step=3 if window <= 20 else TICK)
         self.board_message = message
         self.paint(message)
         if user is TIMEOUT or user is None:

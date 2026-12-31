@@ -108,7 +108,7 @@ async def test_button_opens_after_media_and_false_start_blocks(tmp_path, monkeyp
     monkeypatch.setattr(Game, "TIME_SCALE", 0.15)
     files = packs.media(tmp_path / "m")
     q = question(100, ref("audio", "a.mp3", wait=False) + text("Что звучит?"), "Синус")
-    world, hub, game = await table(tmp_path, q, files=files)
+    world, hub, game = await table(tmp_path, q, files=files, false_start=3)
     m = await until(lambda: last(world, "a"))
     assert m.voice and m.caption and "Рано" in buttons(m)[0].text
     shown = asyncio.get_running_loop().time()
@@ -116,7 +116,39 @@ async def test_button_opens_after_media_and_false_start_blocks(tmp_path, monkeyp
     m = await open_button(world)
     assert asyncio.get_running_loop().time() - shown >= 2 * 0.15 * 0.8  # запись длится 2 с
     await world.click(A, m, find(m, "a")[0])
-    assert not world.popups and not said(world, "Отвечает")
+    assert all("Фальстарт" in t for _, t in world.popups) and len(world.popups) == 2 and not said(world, "Отвечает")
+    await world.click(B, m, find(m, "a")[0])
+    await until(lambda: said(world, "Отвечает Игрок&1"))
+    game.task.cancel()
+
+
+async def test_early_false_start_is_not_forgiven(tmp_path, monkeypatch):
+    """Штраф считается с открытия кнопки, даже если нажали задолго до него, а потом проходит."""
+    monkeypatch.setattr(Game, "TIME_SCALE", 0.06)
+    world, hub, game = await table(tmp_path, question(100, text("слово " * 40), "О"), false_start=3)  # читаем 10 с
+    m = await until(lambda: last(world, "a"))
+    await world.click(A, m, find(m, "a")[0])
+    assert "на 3 с позже" in world.popups[-1][1]
+    m = await open_button(world)
+    await world.click(A, m, find(m, "a")[0])
+    assert "Подожди" in world.popups[-1][1] and not said(world, "Отвечает")
+    await asyncio.sleep(3.2 * 0.06)
+    await world.click(A, m, find(m, "a")[0])
+    await until(lambda: said(world, "Отвечает Игрок&0"))
+    game.task.cancel()
+
+
+async def test_answer_button_is_hidden_until_open(tmp_path, monkeypatch):
+    """По умолчанию, пока рано, видны только время и «Пас»; спасовать можно и заранее."""
+    monkeypatch.setattr(Game, "TIME_SCALE", 0.06)
+    world, hub, game = await table(tmp_path, question(100, text("слово " * 40), "О"))
+    m = await until(lambda: last(world, "p"))
+    assert [b.text for b in buttons(m)] == ["⏱ 10 с", "🙈 Пас"] or [b.text for b in buttons(m)] == ["🙈 Пас"]
+    await world.click(A, m, find(m, "p")[0])
+    await world.click(B, m, find(m, "p")[0].replace(":p:", ":a:"))  # подделанное раннее нажатие
+    assert not game.stage.future.done()
+    m = await open_button(world)
+    assert [b.text for b in buttons(m)] == ["🔴 ОТВЕТИТЬ", "⏱ 15 с", "🙈 Пас"]
     await world.click(B, m, find(m, "a")[0])
     await until(lambda: said(world, "Отвечает Игрок&1"))
     game.task.cancel()
@@ -374,7 +406,7 @@ async def test_judging_in_group_when_host_blocked_bot(tmp_path):
 async def test_timers_and_cleanup(tmp_path, monkeypatch):
     monkeypatch.setattr(Game, "TIME_SCALE", 0.05)
     world, hub, game = await table(tmp_path, question(100, text("слово " * 40), "О"), question(200, text("Второй"), "О"),
-                                   think=15, answer=15)
+                                   think=15, answer=15, false_start=3)
     seen: list[str] = []
 
     def watch(piece: str) -> bool:
@@ -382,9 +414,11 @@ async def test_timers_and_cleanup(tmp_path, monkeypatch):
             if c == GROUP:
                 seen.extend(b.text for b in buttons(m) if not seen or b.text != seen[-1])
         return any(piece in t for t in seen)
-    await until(lambda: watch("ОТВЕТИТЬ · 5 с"))
-    early = [t for t in seen if "Рано ·" in t]
-    assert early and "🔴 ОТВЕТИТЬ · 15 с" in seen and "🔴 ОТВЕТИТЬ · 10 с" in seen
+    await until(lambda: watch("ОТВЕТИТЬ"))
+    assert "⏳ Рано…" in seen and "⏱ 5 с" in seen
+    seen.clear()
+    await until(lambda: watch("⏱ 6 с"))
+    assert {"⏱ 15 с", "⏱ 12 с", "⏱ 9 с"} <= set(seen) and {t for t in seen if "ОТВЕТ" in t} == {"🔴 ОТВЕТИТЬ"}
     question_id = last(world, "a").message_id
     await press(world, A)
     await until(lambda: watch("Игрок&0 · 5 с"))
