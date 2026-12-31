@@ -772,12 +772,13 @@ class Game:
     async def play_button(self, theme: Theme, q: Question) -> None:
         """Обычный вопрос: медиа доиграло → кнопка открылась → отвечает первый."""
         tried: set[int] = set()
+        passed: set[int] = set()  # пас — до конца вопроса
         blocked: dict[int, float] = {}
         message, note = None, ""
         window = (q.duration + 5) if q.duration else self.settings["think"]  # +5 с на сеть
         first = True
-        while any(p not in tried for p in self.players):
-            player, message = await self.buzz(theme, q, tried, blocked, window, message, note, first)
+        while any(p not in tried | passed for p in self.players):
+            player, message = await self.buzz(theme, q, tried, passed, blocked, window, message, note, first)
             first = False
             if player is None:
                 break
@@ -788,16 +789,16 @@ class Game:
                 self.chooser = player.id
                 await self.verdict(message, text)
                 break
-            if any(p not in tried for p in self.players):
+            if any(p not in tried | passed for p in self.players):
                 note = text + "\n\nКто ещё ответит?"
             else:
                 await self.verdict(message, text)
         await self.after_question(q)
 
-    async def buzz(self, theme, q, tried, blocked, window, message, note, first) -> tuple[Player | None, Message | None]:
+    async def buzz(self, theme, q, tried, passed, blocked, window, message, note,
+                   first) -> tuple[Player | None, Message | None]:
         """Кто нажал первым. → (игрок или None, сообщение с кнопкой)."""
         loop = asyncio.get_running_loop()
-        passed: set[int] = set()
         pressed: list[int] = []
         opened = not first
 
@@ -821,6 +822,8 @@ class Game:
                     return self.join_hint(user)
                 if user in tried:
                     return None
+                if user in passed:
+                    return "🙈 Ты спасовал, этот вопрос без тебя"
                 block, wait = self.settings["false_start"], blocked.get(user, 0) - loop.time()
                 if not opened or wait == math.inf:
                     if block <= 0:

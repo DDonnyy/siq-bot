@@ -213,8 +213,30 @@ async def test_pass_counter(tmp_path, monkeypatch):
     for user in (A, A, B):
         await world.click(user, m, find(m, "p")[0])
     await until(lambda: passes() == "🙈 Пас · 2")
+    await world.click(A, m, find(m, "a")[0])  # после паса ответить нельзя
+    assert "спасовал" in world.popups[-1][1] and not game.stage.future.done()
     await world.click(C, m, find(m, "a")[0])
     await until(lambda: said(world, "Отвечает Игрок&2"))
+    game.task.cancel()
+
+
+async def test_pass_lasts_until_the_end_of_question(tmp_path, monkeypatch):
+    """Чужая ошибка пас не отменяет, а если остались только спасовавшие, вопрос сразу закончен."""
+    monkeypatch.setattr(Game, "TIME_SCALE", 0.06)
+    world, hub, game = await table(tmp_path, question(100, text("В"), "О"), players=(A, B, C))
+    m = await open_button(world)
+    await world.click(A, m, find(m, "p")[0])
+    for user, more in ((B, True), (C, False)):
+        await press(world, user)
+        await world.write(user, "мимо", GROUP)
+        await judge(world, 1)
+        await until(lambda: game.players[user.id].wrong == 1)
+        if more:
+            m = await open_button(world)
+            await world.click(A, m, find(m, "a")[0])
+            assert "спасовал" in world.popups[-1][1] and not said(world, "Отвечает Игрок&0")
+    await until(lambda: said(world, "💡"), 0.5)  # не ждём A ещё 15 с
+    assert sum("Кто ещё ответит?" in t for _, t in world.log) and not said(world, "Отвечает Игрок&0")
     game.task.cancel()
 
 
