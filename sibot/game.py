@@ -41,6 +41,11 @@ TICK = 5  # как часто обновлять таймер на кнопке:
 _stage_ids = itertools.count(secrets.randbelow(10 ** 6))
 
 
+def reading_time(q: Question, chars: int) -> float:
+    """Сколько секунд до кнопки «Ответить», чтобы все успели прочитать вопрос и рассмотреть картинку."""
+    return min(15.0, max(3.0, chars / 15) + (3 if any(i.type == "image" for i in q.content) else 0))
+
+
 class SkipQuestion(Exception): ...
 class NextRound(Exception): ...
 class StopGame(Exception): ...
@@ -841,12 +846,11 @@ class Game:
             stage.actions = {"a": press, "p": skip}
             if first:
                 message, playing, chars = await self.show_question(theme, q, kb=rows())
-                reading = min(10.0, max(1.0, chars / READING_SPEED))
+                reading = reading_time(q, chars)
                 delay = max(playing, reading) if self.settings["media_wait"] else reading
-                if delay >= 3:
-                    tick(delay)
+                tick(delay)
                 self.spawn(self.update_card("⏳ Кнопка ещё закрыта", seconds=delay))
-                await self.countdown(stage, delay, tick)  # стадия живая и ловит фальстарты
+                await self.countdown(stage, delay, tick, step=3 if delay <= 20 else TICK)  # стадия живая и ловит фальстарты
                 # Кнопку могли открыть раньше конца медиа — тогда добавим остаток к таймеру.
                 window += max(0.0, playing - delay)
                 opened = True

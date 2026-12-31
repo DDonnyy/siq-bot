@@ -1,11 +1,12 @@
 import asyncio
 import random
+from types import SimpleNamespace
 
 import pytest
 from aiogram.types import Document
 
 from sibot.download import Downloader
-from sibot.game import Game, SkipQuestion, StopGame
+from sibot.game import Game, SkipQuestion, StopGame, reading_time
 from sibot.hub import Hub
 from sibot.pack import PackError
 
@@ -125,7 +126,7 @@ async def test_button_opens_after_media_and_false_start_blocks(tmp_path, monkeyp
 async def test_early_false_start_is_not_forgiven(tmp_path, monkeypatch):
     """Штраф считается с открытия кнопки, даже если нажали задолго до него, а потом проходит."""
     monkeypatch.setattr(Game, "TIME_SCALE", 0.06)
-    world, hub, game = await table(tmp_path, question(100, text("слово " * 40), "О"), false_start=3)  # читаем 10 с
+    world, hub, game = await table(tmp_path, question(100, text("слово " * 40), "О"), false_start=3)  # читаем 15 с
     m = await until(lambda: last(world, "a"))
     await world.click(A, m, find(m, "a")[0])
     assert "на 3 с позже" in world.popups[-1][1]
@@ -138,12 +139,19 @@ async def test_early_false_start_is_not_forgiven(tmp_path, monkeypatch):
     game.task.cancel()
 
 
+@pytest.mark.parametrize("image, chars, seconds", [
+    (False, 0, 3), (False, 40, 3), (False, 90, 6), (False, 999, 15), (True, 0, 6), (True, 90, 9), (True, 999, 15)])
+def test_reading_time(image, chars, seconds):
+    content = [SimpleNamespace(type="text")] + [SimpleNamespace(type="image")] * image
+    assert reading_time(SimpleNamespace(content=content), chars) == seconds
+
+
 async def test_answer_button_is_hidden_until_open(tmp_path, monkeypatch):
     """По умолчанию, пока рано, видны только время и «Пас»; спасовать можно и заранее."""
     monkeypatch.setattr(Game, "TIME_SCALE", 0.06)
     world, hub, game = await table(tmp_path, question(100, text("слово " * 40), "О"))
     m = await until(lambda: last(world, "p"))
-    assert [b.text for b in buttons(m)] == ["⏱ 10 с", "🙈 Пас"] or [b.text for b in buttons(m)] == ["🙈 Пас"]
+    assert [b.text for b in buttons(m)] == ["⏱ 15 с", "🙈 Пас"] or [b.text for b in buttons(m)] == ["🙈 Пас"]
     await world.click(A, m, find(m, "p")[0])
     await world.click(B, m, find(m, "p")[0].replace(":p:", ":a:"))  # подделанное раннее нажатие
     assert not game.stage.future.done()
@@ -415,7 +423,7 @@ async def test_timers_and_cleanup(tmp_path, monkeypatch):
                 seen.extend(b.text for b in buttons(m) if not seen or b.text != seen[-1])
         return any(piece in t for t in seen)
     await until(lambda: watch("ОТВЕТИТЬ"))
-    assert "⏳ Рано…" in seen and "⏱ 5 с" in seen
+    assert "⏳ Рано…" in seen and "⏱ 3 с" in seen
     seen.clear()
     await until(lambda: watch("⏱ 6 с"))
     assert {"⏱ 15 с", "⏱ 12 с", "⏱ 9 с"} <= set(seen) and {t for t in seen if "ОТВЕТ" in t} == {"🔴 ОТВЕТИТЬ"}
