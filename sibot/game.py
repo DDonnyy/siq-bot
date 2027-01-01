@@ -129,6 +129,7 @@ class Game:
         self.host: Player | None = None
         self.auto = False  # играем без ведущего, бот проверяет сам
         self.players: dict[int, Player] = {}
+        self.gone: dict[int, Player] = {}  # кто вышел: вернётся с тем же счётом
         self.chooser: int | None = None
         self.round_index = 0
         self.played: set[tuple[int, int, int]] = set()
@@ -170,6 +171,7 @@ class Game:
             "pack": self.pack.id if self.pack else None, "auto": self.auto,
             "host": asdict(self.host) if self.host else None,
             "players": [asdict(p) for p in self.players.values()], "chooser": self.chooser,
+            "gone": [asdict(p) for p in self.gone.values()],
             "round": self.round_index, "played": sorted(self.played), "round_left": self.round_left,
             "trash": self.trash, "pult": self.pult,
         }
@@ -183,6 +185,7 @@ class Game:
         game.auto = data["auto"]
         game.host = Player(**data["host"]) if data["host"] else None
         game.players = {p["id"]: Player(**p) for p in data["players"]}
+        game.gone = {p["id"]: Player(**p) for p in data.get("gone", [])}
         game.chooser, game.round_index = data["chooser"], data["round"]
         game.played = {tuple(p) for p in data["played"]}
         game.round_left = data["round_left"]
@@ -524,6 +527,13 @@ class Game:
         """Отвечают вслух: услышать ответ может только живой ведущий."""
         return bool(self.settings["oral"] and self.host and not self.auto)
 
+    def remove_player(self, user: int) -> Player:
+        """Игрок вышел или удалён. Если он как раз выбирал вопрос, ход сразу получает другой."""
+        player = self.gone[user] = self.players.pop(user)
+        if self.status == "running" and self.chooser == user and self.players and not self.in_question:
+            self.spawn(self.send(f"👉 Теперь выбирает {self.current_chooser().link}"))
+        return player
+
     def join_hint(self, user: int) -> Alert | None:
         """Зрителю один раз за игру подскажем, как войти."""
         if self.is_host(user) or user in self.hinted:
@@ -576,7 +586,8 @@ class Game:
                     await self.send(f"🏆 <b>Счёт после раунда</b>\n\n{self.scores()}",
                                     rich=looks.scores(self, "🏆 Счёт после раунда"),
                                     screen=self.score_screen("Счёт после раунда"), caption="🏆 <b>Счёт после раунда</b>")
-                    await self.sleep(4)
+                    with contextlib.suppress(NextRound):  # второе нажатие «След. раунд» ещё один раунд не съест
+                        await self.sleep(4)
             await self.finish()
         except StopGame:
             await self.finish()
@@ -662,6 +673,8 @@ class Game:
             await self.send("⚠️ С этим вопросом что-то не так, идём дальше.")
         finally:
             self.in_question = False
+            if isinstance(self.interrupt, SkipQuestion):
+                self.interrupt = None
 
     # --- табло -------------------------------------------------------------------
 
@@ -1234,7 +1247,7 @@ class Game:
             message = await self.send(text, keyboard(*[[stage.button(cut(p.name, 40), "p", p.id)] for p in options]))
             result = await self.wait(stage, STAKE_TIME)
         await self.set_kb(message)
-        return self.players.get(result) or random.choice(options)
+        return self.players.get(result) or random.choice([p for p in options if p.id in self.players] or options)
 
     async def pick_price(self, player: Player, prices: list[int]) -> int:
         if len(prices) == 1:
@@ -1346,6 +1359,7 @@ class Game:
     async def collect(self, title: str, people: list[Player], seconds: float, prompt: Callable, read: Callable,
                       actions: Callable[[Stage], dict] | None = None) -> dict[int, Any]:
         """Собирает от каждого ответ в личке. read(игрок, текст) → значение или строка-ошибка в Alert."""
+        self.editing = None  # число в личке теперь ставка или ответ, а не забытая правка счёта
         got: dict[int, Any] = {}
         asked: list[Message] = []
         left = seconds

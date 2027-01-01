@@ -138,8 +138,8 @@ class Hub:
         ready = game.pack and game.players and (game.host or game.auto) and not game.preparing
         return text, keyboard(
             [b("🙋 Играю", "join", style="primary"), b("🚪 Выйти", "leave")], host_row,
-            [b(rules.label(game.settings, "oral"), "set", "oral")],
-            [b("📦 Пак", "view", "packs0"), b("⚙️ Правила", "view", "settings")],
+            [b(rules.label(game.settings, "oral"), "set", "oral")] if game.host else [],
+            [b("📦 Пак", "view", "packs0")] + ([b("⚙️ Правила", "view", "settings")] if game.host else []),
             [b("▶️ Начать игру", "start", style="success")] if ready else [])
 
     async def refresh(self, game: Game) -> None:
@@ -155,6 +155,8 @@ class Hub:
                     [self.ctl(game, "▶️ Продолжить", "go"), self.ctl(game, "🛑 Закончить", "stop")]))
                 return None
             return "Игра уже идёт. Закончить её: /stop"
+        if game and game.preparing:
+            return "Подожди, я ещё готовлю пак."
         old, game = game, Game(self, chat, thread)
         if old:  # новое лобби на месте старого: люди и пак сохраняются
             game.pack, game.host, game.auto, game.players = old.pack, old.host, old.auto, old.players
@@ -206,7 +208,7 @@ class Hub:
             return "Ты уже ведущий этой игры."
         if game.host:
             return f"Ведущий уже есть: {esc(game.host.name)}."
-        if game.status == "running":
+        if game.status != "lobby":
             return "Игра уже идёт без ведущего."
         if not game.settings["solo"]:
             game.players.pop(user.id, None)
@@ -242,7 +244,7 @@ class Hub:
                              "Проверить игру одному: «⚙️ Правила» → «🧪 Тест в одиночку».")
             if uid in game.players:
                 return None if message else "Ты уже в игре"
-            game.players[uid] = self.player(user)
+            game.players[uid] = game.gone.pop(uid, None) or self.player(user)
             self.save(game)
             await self.refresh(game)
             if game.status == "running":
@@ -251,7 +253,7 @@ class Hub:
         if action == "leave":
             if uid not in game.players:
                 return None if message else "Ты и так не в игре"
-            gone = game.players.pop(uid)
+            gone = game.remove_player(uid)
             self.save(game)
             await self.refresh(game)
             if game.status == "running":
@@ -270,11 +272,22 @@ class Hub:
     async def lobby_control(self, game: Game, uid: int, action: str, arg: str) -> str | None:
         if (action in ("pk", "in") or action == "view" and arg.startswith("packs")) and not self.access.packs(uid):
             return Alert(DENIED)
+        # Правила меняет только ведущий, даже не админ группы; без ведущего они стандартные.
+        if (action == "set" or action == "view" and arg == "settings") and not game.is_host(uid):
+            return Alert("Правила меняет только ведущий." if game.host else
+                         "Без ведущего правила стандартные. Чтобы их менять, стань ведущим.")
+        # Есть ведущий — лобби управляет он. Вернуться из списка паков может и тот, кто выбирает пак.
+        if game.host and (action in ("auto", "start", "unhost") or action == "view" and not self.access.packs(uid)) \
+                and not await self.is_boss(game, uid):
+            return Alert("Это может только ведущий.")
+        if game.status != "lobby":  # игру начали, пока проверяли права
+            return None
         if action == "unhost":
-            if not await self.is_boss(game, uid):
-                return None
-            game.host = None
+            game.host, game.view = None, "main"
+            game.settings = rules.defaults()
         elif action == "auto":
+            if game.host:  # кнопка осталась со старого экрана
+                return None
             game.auto = not game.auto
         elif action == "view":
             game.view = arg
@@ -382,7 +395,7 @@ class Hub:
             await game.delete(message)
             if game.host:
                 await game.close_pult()
-                game.host, game.auto = None, True
+                game.host, game.auto, game.editing = None, True, None
                 self.save(game)
                 await game.send("🤖 Ведущего больше нет, ответы теперь проверяет бот.")
                 if game.in_question:  # возможно, ждали решения ведущего
@@ -403,9 +416,9 @@ class Hub:
                 return Alert("Открой личку с ботом и нажми «Старт» — число пишется там.")
         elif action == "turn!":
             game.chooser = target.id
-            await game.send(f"👉 Ход переходит к {target.link}. Сработает со следующего выбора.")
+            await game.send(f"👉 Ход переходит к {target.link}" + (". Сработает со следующего вопроса." if game.in_question else ", выбирай вопрос!"))
         elif action == "kick!":
-            del game.players[target.id]
+            game.remove_player(target.id)
             await game.send(f"👢 {esc(target.name)} больше не играет.")
             if not game.players:
                 game.stop_with(StopGame())
@@ -443,7 +456,7 @@ class Hub:
         if kind != "s" or stage is None or stage.future.done():
             return None
         if stage.game.paused and not stage.game.is_host(user):
-            return None
+            return "⏸ Сейчас пауза"
         handler = stage.actions.get(action)
         result = handler(user, arg) if handler else None
         return await result if inspect.isawaitable(result) else result

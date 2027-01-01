@@ -344,13 +344,14 @@ async def test_oral_button_in_lobby(tmp_path):
     game = await lobby(world, hub, packs.pack(tmp_path / "t.siq", [question(100, text("В"), "О")]), [A])
     view = lambda: world.messages[GROUP, game.lobby_message]  # noqa: E731
     data = next(d for d in find(view(), "set") if d.endswith(":oral"))
-    await world.click(A, view(), data)
+    await world.click(A, view(), data)  # правила при живом ведущем меняет только он
+    assert not game.settings["oral"] and "ведущий" in world.popups[-1][1]
+    await world.click(HOST, view(), data)
     assert game.settings["oral"] and "вслух" in view().text and game.oral
     game.auto, game.host = True, None
     await hub.refresh(game)
     assert not game.oral and "Без ведущего устная игра не работает" in view().text
-    await world.click(A, view(), data)
-    assert not game.settings["oral"] and "вслух" not in view().text
+    assert not find(view(), "set")  # и кнопок правил без ведущего нет
 
 
 async def test_button_spam_is_silent(tmp_path):
@@ -715,6 +716,94 @@ async def test_group_without_commands(tmp_path):
     del hub.games[GROUP]
     await world.write(B, "/start game", GROUP)  # так Телеграм открывает группу, выбранную по «🎲 Играть»
     assert hub.games[GROUP].status == "lobby"
+
+
+async def test_lobby_belongs_to_host(tmp_path):
+    """Со старого экрана лобби игрок не включит «Без ведущего», не сменит правила и не начнёт игру."""
+    world, hub = setup(tmp_path)
+    game = await lobby(world, hub, packs.pack(tmp_path / "t.siq", [question(100, text("В"), "О")]), [A])
+    view, before = world.messages[GROUP, game.lobby_message], dict(game.settings)
+    for user in (A, C):
+        for action in ("auto:", "set:mode", "start:", "unhost:"):
+            await world.click(user, view, f"c:{game.id}:{action}")
+    await world.click(HOST, view, f"c:{game.id}:auto:")  # ведущий есть — «Без ведущего» не включается и у него
+    assert game.status == "lobby" and not game.auto and game.is_host(HOST.id) and game.settings == before
+    await begin(world, game, HOST)
+    game.task.cancel()
+
+
+async def test_only_host_changes_rules(tmp_path, monkeypatch):
+    """Админ группы правила не меняет; без ведущего их не меняет никто, и они стандартные."""
+    world, hub = setup(tmp_path)
+    game = await lobby(world, hub, packs.pack(tmp_path / "t.siq", [question(100, text("В"), "О")]), [A])
+    view, default = lambda: world.messages[GROUP, game.lobby_message], dict(Game(hub, GROUP).settings)
+
+    async def boss(*_):
+        return True
+    monkeypatch.setattr(hub, "is_boss", boss)
+    for arg in ("set:mode", "set:oral", "view:settings"):
+        await world.click(A, view(), f"c:{game.id}:{arg}")
+    assert game.settings == default and game.view == "main" and "только ведущий" in world.popups[-1][1]
+    await world.click(HOST, view(), f"c:{game.id}:set:mode")
+    assert game.settings != default
+    await world.click(HOST, view(), find(view(), "unhost")[0])
+    assert game.host is None and game.settings == default
+    assert not find(view(), "set") and "⚙️ Правила" not in [b.text for b in buttons(view())]
+    for user in (A, HOST):
+        await world.click(user, view(), f"c:{game.id}:set:mode")
+    assert game.settings == default and "стандартные" in world.popups[-1][1]
+
+
+async def test_leaving_does_not_reset_score(tmp_path):
+    """Вышел с минусом и вернулся — минус на месте, в том числе после перезапуска бота."""
+    world, hub, game = await table(tmp_path, question(100, text("В"), "О"))
+    await open_button(world)
+    game.players[A.id].score = -500
+    await world.write(A, "/leave", GROUP)
+    assert A.id not in game.players
+    copy = Game.restore(hub, game.dump())
+    assert copy.gone[A.id].score == -500
+    await world.write(A, "/join", GROUP)
+    assert game.players[A.id].score == -500 and not game.gone
+    game.task.cancel()
+
+
+async def test_gone_chooser_loses_the_turn(tmp_path):
+    world, hub, game = await table(tmp_path, question(100, text("Раз"), "О"), question(200, text("Два"), "О"), mode="classic")
+    m = await until(lambda: last(world, "q"))
+    game.chooser = A.id
+    await world.write(A, "/leave", GROUP)
+    assert game.chooser == B.id
+    await until(lambda: said(world, "Теперь выбирает Игрок&1"))
+    await world.click(A, m, find(m, "q")[0])
+    assert not game.played
+    await world.click(B, m, find(m, "q")[0])
+    await until(lambda: game.played)
+    game.task.cancel()
+
+
+async def test_double_next_round_skips_one(tmp_path, monkeypatch):
+    """Второе нажатие «След. раунд» в перерыве не роняет игру и не съедает ещё один раунд."""
+    monkeypatch.setattr(Game, "TIME_SCALE", 0.05)
+    world, hub, game = await table(tmp_path, question(100, text("В"), "О"), final=[question(0, text("Ф?"), "Да")])
+    game.players[A.id].score = 500
+    await open_button(world)
+    await world.write(HOST, "/next", GROUP)
+    await until(lambda: said(world, "Счёт после раунда"))
+    await world.write(HOST, "/next", GROUP)
+    await until(lambda: said(world, "Ставки!"))
+    assert game.status == "running" and not said(world, "сломалось")
+    game.task.cancel()
+
+
+async def test_forgotten_score_edit_does_not_eat_the_stake(tmp_path):
+    world, hub, game = await table(tmp_path, final=[question(0, text("Ф?"), "Да")], host=False)
+    game.players[A.id].score = game.players[B.id].score = 1000
+    game.editing = (A.id, B.id)  # открыл правку счёта и забыл
+    await until(lambda: said(world, "Ставки!") and game.stage and game.stage.on_text)
+    await world.write(A, "300")
+    assert game.players[B.id].score == 1000 and any("Принято: 300" in t for _, t in world.log)
+    game.task.cancel()
 
 
 async def test_everybody_passes(tmp_path):

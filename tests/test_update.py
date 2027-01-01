@@ -9,7 +9,7 @@ import pytest
 from sibot import update
 from sibot.update import UpdateError, Updater
 
-from .crowd import begin, lobby, people
+from .crowd import HOST, begin, lobby, people
 from .test_access import ADMIN, GUEST, OWNER, accept, heard, owned
 from .world import buttons
 
@@ -98,7 +98,7 @@ async def test_buttons_and_rights(repo, tmp_path):
     assert not restarted
     players = people(1)
     game = await lobby(world, hub, src, players)
-    await begin(world, game, players[0])
+    await begin(world, game, HOST)
     await world.click(ADMIN, screen, data)
     assert not restarted and "идёт игра" in world.popups[-1][1]
     game.task.cancel()
