@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+import time
 from pathlib import Path
 
 from aiogram import F, Router
@@ -12,7 +13,7 @@ from aiogram.filters import JOIN_TRANSITION, ChatMemberUpdatedFilter, Command, C
 from aiogram.methods import AnswerWidgetQuery, SendMessage
 from aiogram.types import BotCommand, CallbackQuery, ChatMemberUpdated, Message, WidgetQuery
 
-from . import looks
+from . import links, looks
 from .access import ADMIN, ASK, DENIED, EDITOR, PACKS, PANEL, PLAY, RULES, UPDATE
 from .download import Downloader
 from .editor import Editor
@@ -37,7 +38,7 @@ COMMANDS = [BotCommand(command=c, description=d) for c, d in (
 HELP = """🎲 <b>Своя игра в Телеграме</b>
 
 1. Нажми здесь «🎲 Играть» и выбери группу. Если я уже в ней, можно написать там /game.
-2. Пришли пак .siq: ответом на моё сообщение в группе или сюда, в личку.
+2. Пришли пак .siq: ответом на моё сообщение в группе или сюда, в личку. Большой пак — ссылкой на Яндекс Диск или Google Диск, тоже сюда.
 3. Один жмёт «Стать ведущим», остальные — «Играю».
 4. «Начать игру» — и дальше веду я.
 
@@ -319,11 +320,45 @@ async def receive_pack(message: Message, hub: Hub, downloader: Downloader, data:
     if game and game.preparing:
         await hub.reply(message.answer("Подожди, я ещё готовлю предыдущий пак."))
         return
+    await import_pack(message, hub, editor, data, game, lambda target, _: downloader.fetch(message, target))
+
+
+@router.message(PRIVATE, F.text.func(links.parse))
+async def receive_link(message: Message, hub: Hub, data: Path, editor: Editor) -> None:
+    """Ссылка на Яндекс Диск или Google Диск: так пак может весить больше, чем отдаёт Телеграм."""
+    user = message.from_user.id
+    if not hub.access.packs(user):
+        await hub.reply(message.answer(DENIED))
+        return
+    if editor.wants_text(user):  # редактор ждёт текст — это ему
+        await editor.on_message(message)
+        return
+    game = next((g for g in hub.of_user(user) if g.status == "lobby"), None)
+    if game and game.preparing:
+        await hub.reply(message.answer("Подожди, я ещё готовлю предыдущий пак."))
+        return
+    link = links.parse(message.text)
+    await import_pack(message, hub, editor, data, game, lambda target, progress: links.fetch(link, target, progress))
+
+
+async def import_pack(message: Message, hub: Hub, editor: Editor, data: Path, game, fetch) -> None:
+    """Скачивает пак через fetch(куда, ход загрузки), кладёт в библиотеку и, если есть лобби, в игру."""
+    private = message.chat.type == ChatType.PRIVATE
     note = await hub.reply(message.answer("📥 Скачиваю пак…"))
+    shown = time.monotonic()
+
+    async def progress(done: int, size: int) -> None:
+        nonlocal shown
+        if time.monotonic() - shown > 4:
+            shown = time.monotonic()
+            total = f" из {size / links.MB:.0f}" if size else ""
+            await hub.tg.soft(note.edit_text(f"📥 Скачиваю пак: {done / links.MB:.0f}{total} МБ"))
     target = data / "tmp" / f"{secrets.token_hex(8)}.siq"
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        await downloader.fetch(message, target)
+        await fetch(target, progress)
+        if game and (game.status != "lobby" or game.preparing):  # пока качали, игру начали или ставят другой пак
+            game = None
         await hub.tg(note.edit_text("🎞 Готовлю картинки, музыку и видео. Большой пак может занять пару минут…"))
         if game:
             error = await hub.use_pack(game, target)
@@ -339,7 +374,7 @@ async def receive_pack(message: Message, hub: Hub, downloader: Downloader, data:
     except PackError as e:
         await hub.tg(note.edit_text(f"⚠️ {esc(e)}"))
     except Exception:
-        log.exception("пак %s", message.document.file_name)
+        log.exception("пак %s", message.document.file_name if message.document else "по ссылке")
         await hub.tg(note.edit_text("⚠️ Не получилось загрузить пак. Попробуй ещё раз."))
     finally:
         target.unlink(missing_ok=True)

@@ -104,7 +104,7 @@ class Access:
         rows = [[Btn(text=cut(name, 60), callback_data=f"a:pack:{i}:")] for i, name in packs[page * PAGE:(page + 1) * PAGE]]
         nav = [Btn(text="‹", callback_data=f"a:packs:{page - 1}:")] if page else []
         nav += [Btn(text="›", callback_data=f"a:packs:{page + 1}:")] if len(packs) > (page + 1) * PAGE else []
-        return f"📦 <b>Паки в боте: {len(packs)}</b>\n\nДобавить: пришли сюда .siq или собери свой, /create", keyboard(*rows, nav) if rows else None
+        return f"📦 <b>Паки в боте: {len(packs)}</b>\n\nДобавить: пришли сюда .siq или ссылку на Яндекс Диск или Google Диск, либо собери свой, /create", keyboard(*rows, nav) if rows else None
 
     def pack_view(self, user: int, pack_id: str, name: str, offer: Btn):
         return f"📦 <b>{esc(cut(name, 200))}</b>", keyboard(

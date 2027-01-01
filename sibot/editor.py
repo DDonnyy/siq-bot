@@ -1025,6 +1025,11 @@ class Editor:
         s = self.sessions.get(user)
         return bool(s and s.ask and s.ask.kind == "siq")
 
+    def wants_text(self, user: int) -> bool:
+        """Редактор задал вопрос и ждёт ответа текстом, а не пак."""
+        s = self.sessions.get(user)
+        return bool(s and s.ask and s.ask.kind != "siq")
+
     async def on_message(self, message: Message) -> bool:
         """Сообщение в личке. → True, если оно было редактору."""
         s = self.sessions.get(message.from_user.id)

@@ -850,7 +850,7 @@ async def test_big_pack_without_keys_explains(tmp_path):
     world, hub = setup(tmp_path)
     world.dispatcher["downloader"] = Downloader(world.bot, tmp_path)
     message = world._message(GROUP, HOST, document=Document(file_id="x", file_unique_id="x", file_size=34_000_000))
-    with pytest.raises(PackError, match="API_ID"):
+    with pytest.raises(PackError, match="Яндекс Диск"):
         await Downloader(world.bot, tmp_path).fetch(message, tmp_path / "x")
 
 
