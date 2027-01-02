@@ -1082,10 +1082,18 @@ class Game:
             result = await self.wait(stage, None)
         return result
 
+    @property
+    def safe(self) -> int:
+        """Несгораемая сумма: столько в каждой теме финала может поставить любой, даже с нулём."""
+        rounds = self.pack.pack.rounds if self.pack else []
+        return self.settings["final_safe"] if self.round_index < len(rounds) and rounds[self.round_index].final else 0
+
     def score(self, player: Player, factor: float, answer: str, risky: bool = True) -> str:
         """Начисляет очки и возвращает строку вердикта."""
         price = self.price
         delta = round(price * factor) if factor > 0 else -price if factor < 0 and risky and self.settings["penalty"] else 0
+        if delta < 0 and self.safe:  # несгораемую часть ставки не списываем: ниже нуля финал не уводит
+            delta = -min(price, max(0, player.score))
         player.score += delta
         if factor > 0:
             player.right += 1
@@ -1436,22 +1444,25 @@ class Game:
         return got
 
     async def collect_stakes(self, theme: Theme, people: list[Player]) -> dict[int, int]:
-        # У кого 1 очко и меньше, выбирать не из чего: ставка 1, как в SIGame.
-        rich = [p for p in people if p.score > 1]
+        # У кого 1 очко и меньше и нет несгораемой суммы, выбирать не из чего: ставка 1, как в SIGame.
+        limits = {p.id: max(p.score, self.safe) for p in people}
+        rich = [p for p in people if limits[p.id] > 1]
         stakes = {p.id: 1 for p in people}
         if not rich:
             return stakes
 
         async def prompt(stage: Stage, p: Player) -> Message | None:
-            options = sorted({1, max(1, p.score // 4), max(1, p.score // 2), p.score})
-            return await self.dm(p.id, f"💰 Тема: <b>{esc(theme.name)}</b>\nТвоя ставка? У тебя {num(p.score)}. "
+            limit = limits[p.id]
+            options = sorted({1, max(1, limit // 4), max(1, limit // 2), limit})
+            safe = f"🛡 Можно ставить до {num(limit)}: ниже нуля не уйдёшь.\n" if limit > p.score else ""
+            return await self.dm(p.id, f"💰 Тема: <b>{esc(theme.name)}</b>\nТвоя ставка? У тебя {num(p.score)}.\n{safe}"
                                        "Нажми кнопку или напиши число.",
                                  keyboard([stage.button(num(o), "v", o) for o in options]))
 
         def read(p: Player, value: str):
             value = value.replace(" ", "")
-            if not value.isdigit() or not 1 <= int(value) <= p.score:
-                return Alert(f"Ставка — число от 1 до {num(p.score)}")
+            if not value.isdigit() or not 1 <= int(value) <= limits[p.id]:
+                return Alert(f"Ставка — число от 1 до {num(limits[p.id])}")
             return int(value)
         return stakes | await self.collect(
             f"💰 <b>Ставки!</b>\nТема: <b>{esc(theme.name)}</b>", rich, STAKE_TIME, prompt, read)

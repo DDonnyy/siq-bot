@@ -604,7 +604,7 @@ async def test_auction(tmp_path):
 
 async def test_final_is_secret(tmp_path):
     world, hub, game = await table(tmp_path, question(100, text("В"), "О"),
-                                   final=[question(0, text("Ф?"), "Да"), question(0, text("Ф?"), "Да")])
+                                   final=[question(0, text("Ф?"), "Да"), question(0, text("Ф?"), "Да")], final_all=False)
     game.players[A.id].score, game.players[B.id].score = 1000, 500
     m = await until(lambda: last(world, "x"))
     assert game.stage and "Игрок&1" in m.text  # темы убирает отстающий
@@ -625,6 +625,43 @@ async def test_final_is_secret(tmp_path):
     await judge(world, 1, "секрет-а")
     await until(lambda: game.status == "over")
     assert game.players[A.id].score == 200
+
+
+async def final_bets(world, theme: str, bets: dict, answers: dict):
+    """Одна тема финала без ведущего: ставки, потом ответы в личке."""
+    await until(lambda: any("💰 Тема" in t and theme in t for _, t in world.log))
+    for user, bet in bets.items():
+        await world.write(user, bet)
+    await until(lambda: any("Вопрос — в общем чате" in t and theme in t for _, t in world.log))
+    for user, answer in answers.items():
+        await world.write(user, answer)
+
+
+async def test_final_safe_sum_lets_everybody_bet_in_every_theme(tmp_path):
+    """Все темы финала подряд: кто поставил всё и проиграл, в следующей теме снова может ставить."""
+    world, hub, game = await table(tmp_path, final=[question(0, text("Ф?"), "Да")] * 3, host=False)
+    game.players[A.id].score, game.players[B.id].score = 3000, -400
+    await final_bets(world, "Ф0", {A: "3000", B: "1000"}, {A: "мимо", B: "мимо"})
+    await until(lambda: any("💰 Тема" in t and "Ф1" in t for _, t in world.log))
+    assert game.players[A.id].score == 0  # свои очки сгорели
+    assert game.players[B.id].score == -400  # а несгораемые в минус не уводят
+    await world.write(A, "1001")
+    assert "Ставка — число от 1 до 1 000" in world.log[-1][1]
+    await final_bets(world, "Ф1", {A: "1000", B: "500"}, {A: "Да", B: "Да"})
+    await until(lambda: any("💰 Тема" in t and "Ф2" in t for _, t in world.log))
+    assert game.players[A.id].score == 1000 and game.players[B.id].score == 100
+    await final_bets(world, "Ф2", {A: "1", B: "1000"}, {A: "мимо", B: "мимо"})
+    await until(lambda: game.status == "over")
+    assert game.players[A.id].score == 999 and game.players[B.id].score == 0
+
+
+async def test_final_without_safe_sum(tmp_path):
+    """Настройка «нет»: как раньше, с нулём ставка одна — 1, и она сгорает."""
+    world, hub, game = await table(tmp_path, final=[question(0, text("Ф?"), "Да")], host=False, final_safe=0)
+    game.players[A.id].score = 300
+    await final_bets(world, "Ф0", {A: "300"}, {A: "мимо", B: "мимо"})
+    await until(lambda: game.status == "over")
+    assert game.players[A.id].score == 0 and game.players[B.id].score == -1
 
 
 async def test_pause_skip_score_and_rights(tmp_path):

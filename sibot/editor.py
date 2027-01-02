@@ -344,7 +344,7 @@ class Editor:
     def round_view(self, s: Session):
         b, rnd = self.b, self.node(s.draft, s.path)
         text = f"{'🏁' if rnd.final else '▫️'} <b>{esc(cut(rnd.name, 200)) or 'Раунд без названия'}</b>\n" + \
-            ("Финал: игроки убирают темы, в каждой играет первый вопрос." if rnd.final else f"Тем: {len(rnd.themes)}")
+            ("Финал: в каждой теме играет первый вопрос." if rnd.final else f"Тем: {len(rnd.themes)}")
         text += f"\n\n{note}" if (note := self.info_text(rnd.info)) else ""
         nav = self.pager(s, len(rnd.themes))
         rows = [[b(s, f"{cut(t.name, 40) or f'Тема {i + 1}: без названия'} · "
